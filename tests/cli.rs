@@ -165,6 +165,8 @@ fn key_comment_is_not_printed() {
 #[test]
 fn output_is_the_report_with_summary_and_hint() {
     let home = TestDir::new("report");
+    // An empty ~/.ssh, so the default directory adds no findings.
+    fs::create_dir(home.path().join(".ssh")).unwrap();
     let keys = TestDir::new("report-keys");
     keys.write("id_dsa.pub", DSA_LINE);
 
@@ -197,4 +199,44 @@ fn explain_shows_how_to_fix() {
 
     assert!(text.contains("ssh-keygen -t"), "{text}");
     assert!(!text.contains("Run with --explain"), "{text}");
+}
+
+// --- Default ~/.ssh -------------------------------------------------------------
+
+#[test]
+fn no_arguments_scans_home_ssh_directory() {
+    let home = TestDir::new("default-scan");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    fs::write(home.path().join(".ssh/id_dsa.pub"), DSA_LINE).unwrap();
+
+    let output = run_localpq(home.path(), &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text.contains("id_dsa.pub"), "{text}");
+}
+
+#[test]
+fn missing_home_ssh_directory_is_info_and_exits_zero() {
+    let home = TestDir::new("default-missing");
+
+    let output = run_localpq(home.path(), &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(text.contains("(directory)"), "{text}");
+    assert!(text.contains("not found"), "{text}");
+}
+
+#[test]
+fn home_ssh_directory_given_again_is_listed_once() {
+    let home = TestDir::new("default-dup");
+    let ssh_dir = home.path().join(".ssh");
+    fs::create_dir(&ssh_dir).unwrap();
+    fs::write(ssh_dir.join("id_dsa.pub"), DSA_LINE).unwrap();
+
+    let output = run_localpq(home.path(), &["--ssh-dir", ssh_dir.to_str().unwrap()]);
+    let text = stdout(&output);
+
+    assert_eq!(text.matches("id_dsa.pub").count(), 1, "{text}");
 }
