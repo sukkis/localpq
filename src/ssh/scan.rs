@@ -27,6 +27,23 @@ use std::path::Path;
 
 const PUBLIC_KEY_EXTENSION: &str = ".pub";
 
+// Explanations for files that could not be assessed (shown with --explain).
+
+const UNREADABLE_EXPLANATION: &str = "\
+localpq could not read this file (for example because of its
+permissions), so it was not assessed.";
+
+const EMPTY_EXPLANATION: &str = "\
+This .pub file is empty, so there is no key to assess.";
+
+const INVALID_EXPLANATION: &str = "\
+The first line does not look like a public key, which should be a
+key type followed by key data (e.g. ssh-ed25519 AAAA...).";
+
+const EXTRA_LINES_EXPLANATION: &str = "\
+This file contains more than one line. A .pub file normally holds
+one key; localpq checked only the first.";
+
 /// Scan one directory (not its subdirectories) and return findings sorted by
 /// file name. Fails only if the directory itself cannot be read.
 pub fn scan_directory(dir: &Path) -> io::Result<Vec<Finding>> {
@@ -84,7 +101,8 @@ fn scan_public_key_file(path: &Path, subject: &str) -> Vec<Finding> {
         return vec![info(
             subject,
             "unreadable",
-            "file could not be read, not assessed",
+            "could not be read, not assessed",
+            UNREADABLE_EXPLANATION,
         )];
     };
 
@@ -93,7 +111,8 @@ fn scan_public_key_file(path: &Path, subject: &str) -> Vec<Finding> {
         return vec![info(
             subject,
             "empty",
-            "empty public key file, not assessed",
+            "empty file, not assessed",
+            EMPTY_EXPLANATION,
         )];
     };
 
@@ -104,7 +123,8 @@ fn scan_public_key_file(path: &Path, subject: &str) -> Vec<Finding> {
         findings.push(info(
             subject,
             &format!("{extra_line_count} more lines"),
-            "file has several keys; only the first line was checked",
+            "only the first key was checked",
+            EXTRA_LINES_EXPLANATION,
         ));
     }
     findings
@@ -117,7 +137,8 @@ fn assess_public_key_line(line: &str, subject: &str) -> Finding {
         return info(
             subject,
             "invalid",
-            "not a valid public key line, not assessed",
+            "not a valid public key, not assessed",
+            INVALID_EXPLANATION,
         );
     };
 
@@ -141,7 +162,7 @@ fn assess_public_key_line(line: &str, subject: &str) -> Finding {
         subject: subject.to_string(),
         detail,
         message: assessment.message,
-        explanation: String::new(), // Filled in by step 10b.
+        explanation: assessment.explanation,
     }
 }
 
@@ -166,20 +187,23 @@ fn lone_private_key_finding(path: &Path, subject: &str) -> Finding {
     info(
         subject,
         "private key only",
+        "no .pub file, not assessed",
         &format!(
-            "private key without public key, not assessed; \
-             create the public key with: ssh-keygen -y -f {path} > {path}.pub"
+            "This is a private key without its public key (.pub) next to it.\n\
+             localpq never reads private keys, so it cannot tell what kind of\n\
+             key this is. To check it, create the public key next to it:\n  \
+             ssh-keygen -y -f {path} > {path}.pub"
         ),
     )
 }
 
-fn info(subject: &str, detail: &str, message: &str) -> Finding {
+fn info(subject: &str, detail: &str, message: &str, explanation: &str) -> Finding {
     Finding {
         severity: Severity::Info,
         subject: subject.to_string(),
         detail: detail.to_string(),
         message: message.to_string(),
-        explanation: String::new(), // Filled in by step 10b.
+        explanation: explanation.to_string(),
     }
 }
 
@@ -369,7 +393,49 @@ mod tests {
         assert_eq!(findings[0].severity, Severity::Info);
         assert_eq!(findings[0].subject, "deploy_key");
         assert_eq!(findings[0].detail, "private key only");
-        assert!(findings[0].message.contains("ssh-keygen -y"));
+
+        // The fix command, with the full path, is in the explanation.
+        let key_path = dir.path().join("deploy_key");
+        let expected_command = format!(
+            "ssh-keygen -y -f {} > {}.pub",
+            key_path.display(),
+            key_path.display()
+        );
+        assert!(
+            findings[0].explanation.contains(&expected_command),
+            "{}",
+            findings[0].explanation
+        );
+        assert!(!findings[0].message.contains("ssh-keygen"));
+    }
+
+    #[test]
+    fn every_scan_finding_has_short_message_and_explanation() {
+        let dir = TestDir::new("all-kinds");
+        dir.write("deploy_key", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        dir.write("broken.pub", "not-a-key\n");
+        dir.write("empty.pub", "");
+        dir.write(
+            "keys.pub",
+            &format!(
+                "{}{}",
+                ed25519_line("user@example.com"),
+                ed25519_line("user@example.com")
+            ),
+        );
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(findings.len(), 5);
+        for finding in &findings {
+            assert!(
+                finding.message.chars().count() <= 50,
+                "{}: {}",
+                finding.subject,
+                finding.message
+            );
+            assert!(!finding.explanation.is_empty(), "{}", finding.subject);
+        }
     }
 
     #[test]

@@ -22,17 +22,68 @@ const RSA_MINIMUM_BITS: u32 = 3072;
 /// Key types ending in this are certificates wrapping another key type.
 const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
 
-const CLASSICAL_KEY_MESSAGE: &str = "classical key, not quantum-safe; consider ssh-mldsa44-ed25519 \
-     (needs OpenSSH 10.6+ here and on your servers)";
+// --- Explanations (shown with --explain; written for non-experts) ----------
 
-const HARDWARE_KEY_MESSAGE: &str = "hardware (FIDO) key, classical and not quantum-safe; \
-     a post-quantum version needs new hardware support";
+const POST_QUANTUM_EXPLANATION: &str = "\
+This key combines ML-DSA-44, a post-quantum signature standardised
+by NIST, with the classical Ed25519. It stays secure as long as
+either part holds. Nothing to do.";
 
-/// The rating of one key: how serious it is and a short message.
+const EXPERIMENTAL_FORMAT_EXPLANATION: &str = "\
+This key uses the experimental ML-DSA format from OpenSSH 10.4.
+OpenSSH 10.6 replaced it with the final format; keys in the old
+format no longer work. Create a new key:
+  ssh-keygen -t mldsa44-ed25519
+and replace the old public key on every server that uses it.";
+
+const DSA_EXPLANATION: &str = "\
+DSA is an old algorithm that OpenSSH removed in version 10.0, so
+current OpenSSH cannot use this key at all. Create a new key:
+  ssh-keygen -t ed25519
+(or ssh-keygen -t mldsa44-ed25519 with OpenSSH 10.6 or newer)
+and replace the old public key on your servers.";
+
+const WEAK_RSA_EXPLANATION: &str = "\
+RSA keys under 3072 bits are considered weak even against today's
+computers. Create a new key:
+  ssh-keygen -t ed25519
+(or ssh-keygen -t mldsa44-ed25519 with OpenSSH 10.6 or newer)
+and replace the old public key on your servers.";
+
+const CLASSICAL_EXPLANATION: &str = "\
+Safe against today's computers, but a large enough quantum computer
+could break it. Not urgent: an attacker would need such a computer
+at the moment you log in. When OpenSSH here and on your servers is
+version 10.6 or newer, consider a post-quantum key
+(ssh-mldsa44-ed25519):
+  ssh-keygen -t mldsa44-ed25519";
+
+const HARDWARE_EXPLANATION: &str = "\
+This key lives on a hardware security key (FIDO). Like other
+classical keys it is safe today but not against a future quantum
+computer (see ssh-mldsa44-ed25519). A post-quantum version needs
+support in the device itself; keep using it until yours offers one.";
+
+const UNKNOWN_TYPE_EXPLANATION: &str = "\
+localpq does not recognise this key type, so it cannot say whether
+it is post-quantum safe.";
+
+const RSA_UNREADABLE_EXPLANATION: &str = "\
+The key data in this file could not be read, so the key size is
+unknown. The file may be damaged; ssh probably cannot use it either.";
+
+const CERTIFICATE_EXPLANATION: &str = "\
+This is a certificate: a key signed by a certificate authority.
+The advice below is about the key inside it; a replacement
+certificate has to be issued by your certificate authority.";
+
+/// The rating of one key: how serious it is, a short message for the report
+/// line and a longer explanation for `--explain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessment {
     pub severity: Severity,
     pub message: String,
+    pub explanation: String,
 }
 
 /// Rate a key by its type and, for RSA, its size in bits (`None` if the size
@@ -44,6 +95,7 @@ pub fn classify_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
             Assessment {
                 severity: key_assessment.severity,
                 message: format!("certificate: {}", key_assessment.message),
+                explanation: format!("{CERTIFICATE_EXPLANATION}\n{}", key_assessment.explanation),
             }
         }
         None => classify_plain_key(key_type, rsa_bits),
@@ -53,26 +105,32 @@ pub fn classify_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
 /// Rate a key type that is not a certificate.
 fn classify_plain_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
     match key_type {
-        "ssh-mldsa44-ed25519" => assessment(
-            Severity::Ok,
-            "post-quantum hybrid key (ML-DSA-44 + Ed25519)",
-        ),
+        "ssh-mldsa44-ed25519" => {
+            assessment(Severity::Ok, "post-quantum key", POST_QUANTUM_EXPLANATION)
+        }
         "ssh-mldsa44-ed25519@openssh.com" => assessment(
             Severity::Action,
-            "experimental ML-DSA key format from OpenSSH 10.4, no longer supported; \
-             regenerate with ssh-keygen -t mldsa44-ed25519",
+            "experimental format, regenerate",
+            EXPERIMENTAL_FORMAT_EXPLANATION,
         ),
         "ssh-dss" => assessment(
             Severity::Action,
-            "DSA key, not supported since OpenSSH 10.0; replace it",
+            "DSA key, no longer supported",
+            DSA_EXPLANATION,
         ),
         "ssh-rsa" => classify_rsa(rsa_bits),
-        "ssh-ed25519" => assessment(Severity::Warn, CLASSICAL_KEY_MESSAGE),
-        _ if key_type.starts_with("ecdsa-sha2-") => {
-            assessment(Severity::Warn, CLASSICAL_KEY_MESSAGE)
-        }
-        _ if key_type.starts_with("sk-") => assessment(Severity::Warn, HARDWARE_KEY_MESSAGE),
-        _ => assessment(Severity::Info, "unknown key type, not assessed"),
+        "ssh-ed25519" => classical_key(),
+        _ if key_type.starts_with("ecdsa-sha2-") => classical_key(),
+        _ if key_type.starts_with("sk-") => assessment(
+            Severity::Warn,
+            "hardware key, not quantum-safe",
+            HARDWARE_EXPLANATION,
+        ),
+        _ => assessment(
+            Severity::Info,
+            "unknown key type, not assessed",
+            UNKNOWN_TYPE_EXPLANATION,
+        ),
     }
 }
 
@@ -81,20 +139,31 @@ fn classify_rsa(rsa_bits: Option<u32>) -> Assessment {
     match rsa_bits {
         None => assessment(
             Severity::Info,
-            "RSA key size could not be read, not assessed",
+            "RSA key data unreadable, not assessed",
+            RSA_UNREADABLE_EXPLANATION,
         ),
         Some(bits) if bits < RSA_MINIMUM_BITS => assessment(
             Severity::Action,
-            &format!("RSA key of {bits} bits is weak even today; replace it"),
+            "weak RSA key, replace",
+            WEAK_RSA_EXPLANATION,
         ),
-        Some(_) => assessment(Severity::Warn, CLASSICAL_KEY_MESSAGE),
+        Some(_) => classical_key(),
     }
 }
 
-fn assessment(severity: Severity, message: &str) -> Assessment {
+fn classical_key() -> Assessment {
+    assessment(
+        Severity::Warn,
+        "classical key, not quantum-safe",
+        CLASSICAL_EXPLANATION,
+    )
+}
+
+fn assessment(severity: Severity, message: &str, explanation: &str) -> Assessment {
     Assessment {
         severity,
         message: message.to_string(),
+        explanation: explanation.to_string(),
     }
 }
 
@@ -110,6 +179,80 @@ mod tests {
     fn message(key_type: &str, rsa_bits: Option<u32>) -> String {
         let Assessment { message, .. } = classify_key(key_type, rsa_bits);
         message
+    }
+
+    fn explanation(key_type: &str, rsa_bits: Option<u32>) -> String {
+        let Assessment { explanation, .. } = classify_key(key_type, rsa_bits);
+        explanation
+    }
+
+    /// One case for every rating rule, including certificates.
+    const ALL_CASES: [(&str, Option<u32>); 15] = [
+        ("ssh-mldsa44-ed25519", None),
+        ("ssh-mldsa44-ed25519@openssh.com", None),
+        ("ssh-dss", None),
+        ("ssh-rsa", Some(2048)),
+        ("ssh-rsa", Some(4096)),
+        ("ssh-rsa", None),
+        ("ssh-ed25519", None),
+        ("ecdsa-sha2-nistp256", None),
+        ("sk-ssh-ed25519@openssh.com", None),
+        ("sk-ecdsa-sha2-nistp256@openssh.com", None),
+        ("ssh-made-up-type", None),
+        ("ssh-ed25519-cert-v01@openssh.com", None),
+        ("ssh-rsa-cert-v01@openssh.com", Some(2048)),
+        ("ssh-dss-cert-v01@openssh.com", None),
+        ("sk-ssh-ed25519-cert-v01@openssh.com", None),
+    ];
+
+    /// Messages share a report line with label, file name and key type.
+    const MAX_MESSAGE_LENGTH: usize = 50;
+
+    // --- Messages and explanations ------------------------------------------
+
+    #[test]
+    fn every_message_is_short() {
+        for (key_type, rsa_bits) in ALL_CASES {
+            let message = message(key_type, rsa_bits);
+            assert!(
+                message.chars().count() <= MAX_MESSAGE_LENGTH,
+                "{key_type}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_rating_has_an_explanation() {
+        for (key_type, rsa_bits) in ALL_CASES {
+            assert!(!explanation(key_type, rsa_bits).is_empty(), "{key_type}");
+        }
+    }
+
+    #[test]
+    fn replace_advice_names_the_command() {
+        for (key_type, rsa_bits) in [
+            ("ssh-mldsa44-ed25519@openssh.com", None),
+            ("ssh-dss", None),
+            ("ssh-rsa", Some(2048)),
+            ("ssh-ed25519", None),
+        ] {
+            let explanation = explanation(key_type, rsa_bits);
+            assert!(
+                explanation.contains("ssh-keygen -t"),
+                "{key_type}: {explanation}"
+            );
+        }
+    }
+
+    #[test]
+    fn certificate_explanation_mentions_certificate_authority() {
+        let explanation = explanation("ssh-ed25519-cert-v01@openssh.com", None);
+        assert!(
+            explanation.contains("certificate authority"),
+            "{explanation}"
+        );
+        // The advice for the key inside follows.
+        assert!(explanation.contains("ssh-mldsa44-ed25519"), "{explanation}");
     }
 
     // --- Ok -------------------------------------------------------------
@@ -163,8 +306,8 @@ mod tests {
     }
 
     #[test]
-    fn classical_key_message_suggests_post_quantum_replacement() {
-        assert!(message("ssh-ed25519", None).contains("ssh-mldsa44-ed25519"));
+    fn classical_key_explanation_suggests_post_quantum_replacement() {
+        assert!(explanation("ssh-ed25519", None).contains("ssh-keygen -t mldsa44-ed25519"));
     }
 
     #[test]

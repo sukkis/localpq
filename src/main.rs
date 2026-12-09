@@ -3,14 +3,12 @@
 //!
 //! Kept thin on purpose: all logic lives in the library.
 //!
-//! Temporary (until the report step): findings are printed as plain lines,
-//! `--explain` is accepted but has no effect yet, and the default `~/.ssh`
-//! is not scanned yet.
+//! Temporary: the default `~/.ssh` is not scanned yet.
 
 use localpq::cli::{self, Command, Options};
 use localpq::finding::{self, Finding};
+use localpq::report::{self, ScannedDirectory};
 use localpq::ssh::scan::scan_directory;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 const ERROR_EXIT_CODE: u8 = 2;
@@ -37,29 +35,26 @@ fn main() -> ExitCode {
 /// Scan every directory first, then print. If any directory cannot be read,
 /// report it and print nothing else, so the output is never half a report.
 fn run(options: &Options) -> ExitCode {
-    let mut results: Vec<(&PathBuf, Vec<Finding>)> = Vec::new();
+    let mut directories = Vec::new();
 
     for dir in &options.ssh_dirs {
         match scan_directory(dir) {
-            Ok(findings) => results.push((dir, findings)),
+            Ok(findings) => directories.push(ScannedDirectory {
+                path: dir.clone(),
+                findings,
+            }),
             Err(error) => {
                 return exit_with_error(&format!("cannot read {}: {error}", dir.display()));
             }
         }
     }
 
-    let mut all_findings = Vec::new();
-    for (dir, findings) in results {
-        println!("{}", dir.display());
-        for finding in &findings {
-            println!(
-                "  {:?}  {}  {}  {}",
-                finding.severity, finding.subject, finding.detail, finding.message
-            );
-        }
-        all_findings.extend(findings);
-    }
+    print!("{}", report::render(&directories, options.explain));
 
+    let all_findings: Vec<Finding> = directories
+        .into_iter()
+        .flat_map(|directory| directory.findings)
+        .collect();
     ExitCode::from(finding::exit_code(&all_findings))
 }
 

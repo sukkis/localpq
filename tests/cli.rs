@@ -159,3 +159,42 @@ fn key_comment_is_not_printed() {
         stdout(&output)
     );
 }
+
+// --- Report -------------------------------------------------------------------
+
+#[test]
+fn output_is_the_report_with_summary_and_hint() {
+    let home = TestDir::new("report");
+    let keys = TestDir::new("report-keys");
+    keys.write("id_dsa.pub", DSA_LINE);
+
+    let output = run_localpq(home.path(), &["--ssh-dir", keys.path().to_str().unwrap()]);
+    let text = stdout(&output);
+
+    assert!(
+        text.starts_with("localpq - post-quantum readiness check\n"),
+        "{text}"
+    );
+    assert!(text.contains("    ACTION  id_dsa.pub"), "{text}");
+    assert!(
+        text.contains("Summary: ACTION 1, WARN 0, INFO 0, OK 0\n"),
+        "{text}"
+    );
+    assert!(text.contains("Run with --explain"), "{text}");
+}
+
+#[test]
+fn explain_shows_how_to_fix() {
+    let home = TestDir::new("explain");
+    let keys = TestDir::new("explain-keys");
+    keys.write("id_dsa.pub", DSA_LINE);
+
+    let output = run_localpq(
+        home.path(),
+        &["--explain", "--ssh-dir", keys.path().to_str().unwrap()],
+    );
+    let text = stdout(&output);
+
+    assert!(text.contains("ssh-keygen -t"), "{text}");
+    assert!(!text.contains("Run with --explain"), "{text}");
+}
