@@ -31,6 +31,19 @@ suggests actions; it never changes the system.
   pass.
 
 ## Docs
-- `docs/` (including `docs/research/` for source notes) is private and
-  gitignored. Never reference it from code, `README.md`, `ARCHITECTURE.md`,
-  commit messages or PR descriptions.
+Public docs live in the repo root:
+- `README.md` — for users: what localpq does, how to install and run it, how
+  to read its output.
+- `ARCHITECTURE.md` — for a human architect: high-level decisions and design
+  choices with short rationale. Keep it concise and current; describe where
+  the design is, not how we got there. No exhaustive detail.
+- `SECURITY.md` — current security posture, kept up to date continuously, in
+  three brief sections: security features in place, accepted risks (with
+  reasoning), and items to deal with later.
+
+When a feature is finished, review all three and update them as needed before
+the feature is considered done.
+
+`docs/` (including `docs/research/` for source notes) is private and
+gitignored. Never reference it from code, the public docs, commit messages or
+PR descriptions.
