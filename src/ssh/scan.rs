@@ -299,25 +299,13 @@ mod tests {
 
     #[test]
     fn private_key_with_public_key_gives_one_finding() {
+        // Guards "the private key of a pair is never opened": the private
+        // key is readable and has a marker, so opening it would add a
+        // "private key only" finding.
         let dir = TestDir::new("pair");
         dir.write("id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
         dir.write("id_ed25519.pub", &ed25519_line("user@example.com"));
 
-        let findings = scan_directory(dir.path()).unwrap();
-
-        assert_eq!(subjects(&findings), ["id_ed25519.pub"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn private_key_with_public_key_is_never_opened() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TestDir::new("pair-unreadable");
-        let private_key = dir.write("id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
-        fs::set_permissions(&private_key, fs::Permissions::from_mode(0o000)).unwrap();
-        dir.write("id_ed25519.pub", &ed25519_line("user@example.com"));
-
-        // Opening the unreadable file would fail; the scan must not try.
         let findings = scan_directory(dir.path()).unwrap();
 
         assert_eq!(subjects(&findings), ["id_ed25519.pub"]);

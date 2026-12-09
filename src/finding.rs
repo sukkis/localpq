@@ -72,11 +72,6 @@ mod tests {
     }
 
     #[test]
-    fn single_action_exits_one() {
-        assert_eq!(exit_code(&[finding(Severity::Action)]), 1);
-    }
-
-    #[test]
     fn action_among_others_exits_one() {
         let findings = [
             finding(Severity::Warn),

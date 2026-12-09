@@ -8,7 +8,8 @@ accepted and why, and what is still to do.
 - **Read-only.** localpq never writes, moves or changes files.
 - **No network access.** Everything happens on the local machine.
 - **Private keys are not read.** A private key with a matching `.pub` file is
-  never opened (tested with an unreadable private key). For a file without a
+  never opened (tested: a readable private key next to its `.pub` produces
+  no finding of its own, which opening it would). For a file without a
   `.pub`, at most 64 bytes are read to look for a private key marker; only a
   yes/no answer is kept.
 - **Key comments are dropped** when parsing and never appear in output

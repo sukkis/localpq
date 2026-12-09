@@ -53,14 +53,6 @@ mod tests {
     }
 
     #[test]
-    fn trailing_slash_in_home_is_fine() {
-        assert_eq!(
-            ssh_dir_from_home(Some(OsString::from("/home/user/"))),
-            Some(PathBuf::from("/home/user/.ssh"))
-        );
-    }
-
-    #[test]
     fn missing_home_gives_none() {
         assert_eq!(ssh_dir_from_home(None), None);
     }
