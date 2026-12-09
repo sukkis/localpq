@@ -8,4 +8,5 @@ pub mod base64;
 pub mod cli;
 pub mod finding;
 pub mod platform;
+pub mod report;
 pub mod ssh;

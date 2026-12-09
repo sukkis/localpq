@@ -27,6 +27,9 @@ pub struct Finding {
     pub detail: String,
     /// Short, human-readable explanation.
     pub message: String,
+    /// Longer explanation and how to fix it, shown with `--explain`. May be
+    /// empty; may span several lines.
+    pub explanation: String,
 }
 
 /// Exit code for a set of findings: 1 if any finding requires action,
@@ -49,6 +52,7 @@ mod tests {
             subject: String::from("id_example.pub"),
             detail: String::from("ssh-ed25519"),
             message: String::from("example message"),
+            explanation: String::new(),
         }
     }
 

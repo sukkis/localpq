@@ -141,6 +141,7 @@ fn assess_public_key_line(line: &str, subject: &str) -> Finding {
         subject: subject.to_string(),
         detail,
         message: assessment.message,
+        explanation: String::new(), // Filled in by step 10b.
     }
 }
 
@@ -178,6 +179,7 @@ fn info(subject: &str, detail: &str, message: &str) -> Finding {
         subject: subject.to_string(),
         detail: detail.to_string(),
         message: message.to_string(),
+        explanation: String::new(), // Filled in by step 10b.
     }
 }
 
