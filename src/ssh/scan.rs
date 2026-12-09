@@ -283,14 +283,29 @@ mod tests {
 
     #[test]
     fn key_comment_never_appears_in_findings() {
+        // The comment in every kind of key line localpq rates: known type,
+        // RSA, unknown type, and a second line in the same file.
+        let comment = "private-comment@example.com";
         let dir = TestDir::new("comment");
+        dir.write("id_ed25519.pub", &ed25519_line(comment));
         dir.write(
-            "id_ed25519.pub",
-            &ed25519_line("private-comment@example.com"),
+            "id_rsa.pub",
+            &format!("ssh-rsa {} {comment}\n", rsa_2048_blob()),
+        );
+        dir.write("odd.pub", &format!("ssh-made-up AAAA {comment}\n"));
+        dir.write(
+            "two.pub",
+            &format!("{}{}", ed25519_line(comment), ed25519_line(comment)),
         );
 
-        for finding in scan_directory(dir.path()).unwrap() {
-            let text = format!("{} {} {}", finding.subject, finding.detail, finding.message);
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(findings.len(), 5);
+        for finding in findings {
+            let text = format!(
+                "{} {} {} {}",
+                finding.subject, finding.detail, finding.message, finding.explanation
+            );
             assert!(!text.contains("private-comment"), "{text}");
         }
     }
@@ -454,17 +469,29 @@ mod tests {
     }
 
     #[test]
-    fn invalid_public_key_file_gives_info() {
+    fn unusable_public_key_files_give_info() {
+        // Each file reaches a different branch; `detail` shows which one.
         let dir = TestDir::new("invalid");
-        dir.write("broken.pub", "this is not a key\n");
-        dir.write("empty.pub", "");
+        dir.write("a-single-word.pub", "not-a-key\n");
+        dir.write("b-empty.pub", "");
+        dir.write("c-blank-lines.pub", "  \n\n");
+        dir.write("d-unknown-type.pub", "this is not a key\n");
 
         let findings = scan_directory(dir.path()).unwrap();
 
-        assert_eq!(subjects(&findings), ["broken.pub", "empty.pub"]);
-        for finding in &findings {
-            assert_eq!(finding.severity, Severity::Info);
-        }
+        let summary: Vec<(&str, Severity, &str)> = findings
+            .iter()
+            .map(|f| (f.subject.as_str(), f.severity, f.detail.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("a-single-word.pub", Severity::Info, "invalid"),
+                ("b-empty.pub", Severity::Info, "empty"),
+                ("c-blank-lines.pub", Severity::Info, "empty"),
+                ("d-unknown-type.pub", Severity::Info, "this"),
+            ]
+        );
     }
 
     #[test]

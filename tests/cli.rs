@@ -131,8 +131,11 @@ fn action_finding_exits_one() {
 }
 
 #[test]
-fn missing_ssh_dir_exits_two_and_names_it() {
+fn missing_ssh_dir_exits_two_and_prints_no_report() {
+    // ~/.ssh has a key, so a half report would have something to show.
     let home = TestDir::new("missing-dir");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    fs::write(home.path().join(".ssh/id_ed25519.pub"), ED25519_LINE).unwrap();
     let missing = home.path().join("no-such-dir");
 
     let output = run_localpq(home.path(), &["--ssh-dir", missing.to_str().unwrap()]);
@@ -143,6 +146,7 @@ fn missing_ssh_dir_exits_two_and_names_it() {
         "{}",
         stderr(&output)
     );
+    assert_eq!(stdout(&output), "");
 }
 
 #[test]
@@ -151,13 +155,18 @@ fn key_comment_is_not_printed() {
     let keys = TestDir::new("comment-keys");
     keys.write("id_ed25519.pub", ED25519_LINE);
 
-    let output = run_localpq(home.path(), &["--ssh-dir", keys.path().to_str().unwrap()]);
+    for extra_args in [&[][..], &["--explain"][..]] {
+        let mut args = vec!["--ssh-dir", keys.path().to_str().unwrap()];
+        args.extend_from_slice(extra_args);
 
-    assert!(
-        !stdout(&output).contains("user@example.com"),
-        "{}",
-        stdout(&output)
-    );
+        let output = run_localpq(home.path(), &args);
+
+        assert!(
+            !stdout(&output).contains("user@example.com"),
+            "{args:?}: {}",
+            stdout(&output)
+        );
+    }
 }
 
 // --- Report -------------------------------------------------------------------

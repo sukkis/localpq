@@ -186,8 +186,8 @@ mod tests {
         explanation
     }
 
-    /// One case for every rating rule, including certificates.
-    const ALL_CASES: [(&str, Option<u32>); 15] = [
+    /// One plain key case for every rating rule.
+    const PLAIN_CASES: [(&str, Option<u32>); 11] = [
         ("ssh-mldsa44-ed25519", None),
         ("ssh-mldsa44-ed25519@openssh.com", None),
         ("ssh-dss", None),
@@ -199,11 +199,20 @@ mod tests {
         ("sk-ssh-ed25519@openssh.com", None),
         ("sk-ecdsa-sha2-nistp256@openssh.com", None),
         ("ssh-made-up-type", None),
-        ("ssh-ed25519-cert-v01@openssh.com", None),
-        ("ssh-rsa-cert-v01@openssh.com", Some(2048)),
-        ("ssh-dss-cert-v01@openssh.com", None),
-        ("sk-ssh-ed25519-cert-v01@openssh.com", None),
     ];
+
+    /// Every plain case, plus each one as a certificate. Certificate names
+    /// drop a trailing `@openssh.com` before the suffix, as OpenSSH does
+    /// (`sk-ssh-ed25519@openssh.com` -> `sk-ssh-ed25519-cert-v01@openssh.com`).
+    fn all_cases() -> Vec<(String, Option<u32>)> {
+        let mut cases = Vec::new();
+        for (key_type, rsa_bits) in PLAIN_CASES {
+            let base = key_type.strip_suffix("@openssh.com").unwrap_or(key_type);
+            cases.push((key_type.to_string(), rsa_bits));
+            cases.push((format!("{base}-cert-v01@openssh.com"), rsa_bits));
+        }
+        cases
+    }
 
     /// Messages share a report line with label, file name and key type.
     const MAX_MESSAGE_LENGTH: usize = 50;
@@ -212,8 +221,8 @@ mod tests {
 
     #[test]
     fn every_message_is_short() {
-        for (key_type, rsa_bits) in ALL_CASES {
-            let message = message(key_type, rsa_bits);
+        for (key_type, rsa_bits) in all_cases() {
+            let message = message(&key_type, rsa_bits);
             assert!(
                 message.chars().count() <= MAX_MESSAGE_LENGTH,
                 "{key_type}: {message}"
@@ -223,8 +232,8 @@ mod tests {
 
     #[test]
     fn every_rating_has_an_explanation() {
-        for (key_type, rsa_bits) in ALL_CASES {
-            assert!(!explanation(key_type, rsa_bits).is_empty(), "{key_type}");
+        for (key_type, rsa_bits) in all_cases() {
+            assert!(!explanation(&key_type, rsa_bits).is_empty(), "{key_type}");
         }
     }
 

@@ -90,9 +90,17 @@ mod tests {
 
     #[test]
     fn decodes_all_alphabet_characters() {
-        // "+/" are the last two characters of the standard alphabet.
-        assert_eq!(decode("+/+/"), Ok(vec![0xfb, 0xff, 0xbf]));
-        assert_eq!(decode("AAAA"), Ok(vec![0x00, 0x00, 0x00]));
+        // The whole alphabet in order: character n has value n, so every range
+        // boundary (A/Z, a/z, 0/9, +, /) is checked. Expected bytes computed
+        // with an independent implementation (Python's base64 module).
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let expected = vec![
+            0x00, 0x10, 0x83, 0x10, 0x51, 0x87, 0x20, 0x92, 0x8b, 0x30, 0xd3, 0x8f, 0x41, 0x14,
+            0x93, 0x51, 0x55, 0x97, 0x61, 0x96, 0x9b, 0x71, 0xd7, 0x9f, 0x82, 0x18, 0xa3, 0x92,
+            0x59, 0xa7, 0xa2, 0x9a, 0xab, 0xb2, 0xdb, 0xaf, 0xc3, 0x1c, 0xb3, 0xd3, 0x5d, 0xb7,
+            0xe3, 0x9e, 0xbb, 0xf3, 0xdf, 0xbf,
+        ];
+        assert_eq!(decode(alphabet), Ok(expected));
     }
 
     #[test]
@@ -118,9 +126,11 @@ mod tests {
 
     #[test]
     fn rejects_invalid_characters() {
+        // Each input has a valid length (a multiple of 4 bytes), so only the
+        // character check can reject it. "ä" is 2 bytes in UTF-8.
         assert_eq!(decode("Zm9!"), Err(DecodeError));
         assert_eq!(decode("Zm 9"), Err(DecodeError));
-        assert_eq!(decode("Zm9ä"), Err(DecodeError));
+        assert_eq!(decode("Zmä"), Err(DecodeError));
     }
 
     #[test]
