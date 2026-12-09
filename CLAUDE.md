@@ -32,8 +32,10 @@ suggests actions; it never changes the system.
 
 ## Docs
 Public docs live in the repo root:
-- `README.md` — for users: what localpq does, how to install and run it, how
-  to read its output.
+- `README.md` — for users, written so a layperson understands why to use
+  localpq, what it does, how to install and run it, and how to interpret its
+  output. Ends with a glossary explaining the terminology used (key types,
+  key exchange, post-quantum, etc.) in plain language.
 - `ARCHITECTURE.md` — for a human architect: high-level decisions and design
   choices with short rationale. Keep it concise and current; describe where
   the design is, not how we got there. No exhaustive detail.
