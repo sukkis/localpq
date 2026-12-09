@@ -23,6 +23,8 @@ pub struct Finding {
     pub severity: Severity,
     /// What the finding is about, e.g. a key file name.
     pub subject: String,
+    /// Short facts about the subject, e.g. `ssh-rsa 2048 bit`.
+    pub detail: String,
     /// Short, human-readable explanation.
     pub message: String,
 }
@@ -45,6 +47,7 @@ mod tests {
         Finding {
             severity,
             subject: String::from("id_example.pub"),
+            detail: String::from("ssh-ed25519"),
             message: String::from("example message"),
         }
     }
