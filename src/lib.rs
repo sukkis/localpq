@@ -5,3 +5,4 @@
 //! and turns them into an exit code.
 
 pub mod finding;
+pub mod ssh;
