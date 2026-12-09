@@ -4,5 +4,6 @@
 //! The library runs the checks and returns findings; the binary prints them
 //! and turns them into an exit code.
 
+pub mod base64;
 pub mod finding;
 pub mod ssh;
