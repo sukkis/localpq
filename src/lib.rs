@@ -5,5 +5,6 @@
 //! and turns them into an exit code.
 
 pub mod base64;
+pub mod cli;
 pub mod finding;
 pub mod ssh;

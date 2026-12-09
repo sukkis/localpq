@@ -1,0 +1,161 @@
+//! End-to-end tests: run the real `localpq` binary as a separate process.
+//!
+//! Every run gets `HOME` pointed at an empty temporary directory, so the
+//! tests never look at the real `~/.ssh` of whoever runs them.
+//!
+//! The exact output layout is not tested here (that belongs to the report
+//! module); these tests check exit codes and that the right things appear.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const ED25519_LINE: &str = "ssh-ed25519 \
+    AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f \
+    user@example.com\n";
+
+// Synthetic DSA key line; only the key type matters for the rating.
+const DSA_LINE: &str = "ssh-dss AAAAB3NzaC1kc3MAAAAA user@example.com\n";
+
+/// A uniquely named directory under the system temp dir, removed on drop.
+struct TestDir {
+    path: PathBuf,
+}
+
+impl TestDir {
+    fn new(test_name: &str) -> TestDir {
+        let path = std::env::temp_dir().join(format!(
+            "localpq-cli-test-{}-{test_name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        TestDir { path }
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        fs::write(self.path.join(name), content).unwrap();
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Run localpq with `args`, with `HOME` set to `home`.
+fn run_localpq(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_localpq"))
+        .args(args)
+        .env("HOME", home)
+        .output()
+        .unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+// --- Help, version, argument errors -----------------------------------------
+
+#[test]
+fn version_prints_version_and_exits_zero() {
+    let home = TestDir::new("version");
+    let output = run_localpq(home.path(), &["--version"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let expected = format!("localpq {}", env!("CARGO_PKG_VERSION"));
+    assert!(stdout(&output).contains(&expected), "{}", stdout(&output));
+}
+
+#[test]
+fn help_prints_usage_and_exits_zero() {
+    let home = TestDir::new("help");
+    let output = run_localpq(home.path(), &["--help"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains("--ssh-dir"), "{}", stdout(&output));
+}
+
+#[test]
+fn unknown_argument_exits_two_with_message_on_stderr() {
+    let home = TestDir::new("unknown");
+    let output = run_localpq(home.path(), &["--verbose"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--verbose"), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+}
+
+// --- Scanning ---------------------------------------------------------------
+
+#[test]
+fn scans_given_directory_and_exits_zero_without_action() {
+    let home = TestDir::new("scan-warn");
+    let keys = TestDir::new("scan-warn-keys");
+    keys.write("id_ed25519.pub", ED25519_LINE);
+
+    let output = run_localpq(home.path(), &["--ssh-dir", keys.path().to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        stdout(&output).contains("id_ed25519.pub"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn action_finding_exits_one() {
+    let home = TestDir::new("scan-action");
+    let keys = TestDir::new("scan-action-keys");
+    keys.write("id_dsa.pub", DSA_LINE);
+
+    let output = run_localpq(home.path(), &["--ssh-dir", keys.path().to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stdout(&output).contains("id_dsa.pub"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn missing_ssh_dir_exits_two_and_names_it() {
+    let home = TestDir::new("missing-dir");
+    let missing = home.path().join("no-such-dir");
+
+    let output = run_localpq(home.path(), &["--ssh-dir", missing.to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("no-such-dir"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn key_comment_is_not_printed() {
+    let home = TestDir::new("comment");
+    let keys = TestDir::new("comment-keys");
+    keys.write("id_ed25519.pub", ED25519_LINE);
+
+    let output = run_localpq(home.path(), &["--ssh-dir", keys.path().to_str().unwrap()]);
+
+    assert!(
+        !stdout(&output).contains("user@example.com"),
+        "{}",
+        stdout(&output)
+    );
+}
