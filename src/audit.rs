@@ -302,4 +302,26 @@ mod tests {
 
         assert!(result.is_err());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_default_directory_is_info_not_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TestDir::new("default-unreadable");
+        let ssh_dir = root.subdir(".ssh");
+        fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Root ignores permissions; then this test cannot show anything.
+        if fs::read_dir(&ssh_dir).is_ok() {
+            eprintln!("skipped: directory still readable (running as root?)");
+            return;
+        }
+
+        let directories = scan_ssh_directories(Some(&ssh_dir), &[]).unwrap();
+
+        let findings = &directories[0].findings;
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert_eq!(findings[0].detail, "unreadable");
+    }
 }

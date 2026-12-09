@@ -11,11 +11,13 @@ accepted and why, and what is still to do.
   never opened (tested: a readable private key next to its `.pub` produces
   no finding of its own, which opening it would). For a file without a
   `.pub`, at most 64 bytes are read to look for a private key marker; only a
-  yes/no answer is kept.
-- **Key comments are dropped** when parsing and never appear in output
-  (tested).
+  yes/no answer is kept (tested: a marker line longer than 64 bytes is not
+  recognised).
+- **Key comments are dropped** when parsing and never appear in output,
+  including `--explain` (tested).
 - **Special files are skipped.** Sockets and named pipes in a scanned
-  directory are not opened (opening a pipe could hang).
+  directory are not opened (opening a pipe could hang). Tested with a socket;
+  pipes take the same path but cannot be created without extra code.
 - **No recursion; symlinked directories are not followed.** Prevents loops
   and accidental scans of large trees.
 - **Defensive parsing.** Key data lengths are checked against the available

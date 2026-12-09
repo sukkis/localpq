@@ -211,6 +211,7 @@ fn info(subject: &str, detail: &str, message: &str, explanation: &str) -> Findin
 mod tests {
     use super::scan_directory;
     use crate::finding::{Finding, Severity};
+    use crate::ssh::private_key::PRIVATE_KEY_HEADER_LIMIT;
     use crate::test_support::{ED25519_BLOB, TestDir, ed25519_line};
     use std::fs;
 
@@ -503,5 +504,47 @@ mod tests {
 
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, Severity::Info);
+    }
+
+    #[test]
+    fn unreadable_public_key_file_gives_info() {
+        // Not valid UTF-8, so it cannot be read as text.
+        let dir = TestDir::new("unreadable");
+        fs::write(dir.path().join("garbled.pub"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert_eq!(findings[0].detail, "unreadable");
+    }
+
+    // --- Privacy and safety guarantees --------------------------------------
+
+    #[test]
+    fn files_without_public_key_are_read_only_up_to_the_limit() {
+        // A marker-shaped first line of 90 bytes. Reading only the first
+        // PRIVATE_KEY_HEADER_LIMIT (64) bytes cuts it off before
+        // "PRIVATE KEY-----", so it must NOT be recognised. If the whole line
+        // were read, it would be.
+        let long_marker = format!("-----BEGIN {} PRIVATE KEY-----\n", "X".repeat(62));
+        assert!(long_marker.len() > PRIVATE_KEY_HEADER_LIMIT);
+        let dir = TestDir::new("bounded-read");
+        dir.write("long_header", &long_marker);
+
+        assert_eq!(scan_directory(dir.path()).unwrap(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn special_files_are_skipped() {
+        // A socket named like a public key: if it were not skipped, reading
+        // it would fail and produce an "unreadable" finding. (Named pipes are
+        // skipped by the same check; std cannot create one.)
+        let dir = TestDir::new("socket");
+        let _listener =
+            std::os::unix::net::UnixListener::bind(dir.path().join("agent.pub")).unwrap();
+
+        assert_eq!(scan_directory(dir.path()).unwrap(), vec![]);
     }
 }

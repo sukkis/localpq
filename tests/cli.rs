@@ -249,3 +249,23 @@ fn home_ssh_directory_given_again_is_listed_once() {
 
     assert_eq!(text.matches("id_dsa.pub").count(), 1, "{text}");
 }
+
+#[test]
+fn unusable_home_is_info_and_exits_zero() {
+    // HOME missing, or relative: ~/.ssh cannot be located.
+    let unset = Command::new(env!("CARGO_BIN_EXE_localpq"))
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    let relative = Command::new(env!("CARGO_BIN_EXE_localpq"))
+        .env("HOME", "relative/home")
+        .output()
+        .unwrap();
+
+    for output in [unset, relative] {
+        let text = stdout(&output);
+        assert_eq!(output.status.code(), Some(0), "{text}");
+        assert!(text.contains("  ~/.ssh\n"), "{text}");
+        assert!(text.contains("home unknown"), "{text}");
+    }
+}
