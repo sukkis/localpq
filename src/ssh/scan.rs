@@ -211,70 +211,14 @@ fn info(subject: &str, detail: &str, message: &str, explanation: &str) -> Findin
 mod tests {
     use super::scan_directory;
     use crate::finding::{Finding, Severity};
+    use crate::test_support::{ED25519_BLOB, TestDir, ed25519_line};
     use std::fs;
-    use std::path::{Path, PathBuf};
 
-    // Synthetic key data (not real keys). The RSA one has a 2048-bit modulus.
-    const ED25519_BLOB: &str =
-        "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    // Synthetic RSA key data (not a real key) with a 2048-bit modulus.
     const RSA_2048_PREFIX: &str = "AAAAB3NzaC1yc2EAAAADAQABAAABAQDD";
 
     fn rsa_2048_blob() -> String {
         format!("{RSA_2048_PREFIX}{}", "q6ur".repeat(85))
-    }
-
-    fn ed25519_line(comment: &str) -> String {
-        format!("ssh-ed25519 {ED25519_BLOB} {comment}\n")
-    }
-
-    /// A uniquely named directory under the system temp dir, removed on drop
-    /// (also when a test fails).
-    struct TestDir {
-        path: PathBuf,
-    }
-
-    impl TestDir {
-        fn new(test_name: &str) -> TestDir {
-            let path = std::env::temp_dir()
-                .join(format!("localpq-test-{}-{test_name}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir(&path).unwrap();
-            TestDir { path }
-        }
-
-        fn write(&self, name: &str, content: &str) -> PathBuf {
-            let path = self.path.join(name);
-            fs::write(&path, content).unwrap();
-            path
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            restore_permissions(&self.path);
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
-    /// Make every entry accessible again so the directory can be removed.
-    /// 0o700 works for files and directories alike. Symlinks are skipped:
-    /// changing permissions through them would affect their targets.
-    #[cfg(unix)]
-    fn restore_permissions(dir: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let is_symlink = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-                if !is_symlink {
-                    let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700));
-                }
-            }
-        }
     }
 
     fn subjects(findings: &[Finding]) -> Vec<&str> {

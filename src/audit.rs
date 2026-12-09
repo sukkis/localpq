@@ -158,46 +158,9 @@ mod tests {
     use super::{DirectoryError, scan_ssh_directories};
     use crate::finding::Severity;
     use crate::report::ScannedDirectory;
+    use crate::test_support::{TestDir, ed25519_line};
     use std::fs;
-    use std::path::{Path, PathBuf};
-
-    const ED25519_LINE: &str = "ssh-ed25519 \
-        AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f \
-        user@example.com\n";
-
-    /// A uniquely named directory under the system temp dir, removed on drop.
-    struct TestDir {
-        path: PathBuf,
-    }
-
-    impl TestDir {
-        fn new(test_name: &str) -> TestDir {
-            let path = std::env::temp_dir().join(format!(
-                "localpq-audit-test-{}-{test_name}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir(&path).unwrap();
-            TestDir { path }
-        }
-
-        /// Create a subdirectory and return its path.
-        fn subdir(&self, name: &str) -> PathBuf {
-            let path = self.path.join(name);
-            fs::create_dir(&path).unwrap();
-            path
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
+    use std::path::PathBuf;
 
     fn paths(directories: &[ScannedDirectory]) -> Vec<PathBuf> {
         directories.iter().map(|d| d.path.clone()).collect()
@@ -209,7 +172,11 @@ mod tests {
     fn default_directory_is_scanned() {
         let root = TestDir::new("default");
         let ssh_dir = root.subdir(".ssh");
-        fs::write(ssh_dir.join("id_ed25519.pub"), ED25519_LINE).unwrap();
+        fs::write(
+            ssh_dir.join("id_ed25519.pub"),
+            ed25519_line("user@example.com"),
+        )
+        .unwrap();
 
         let directories = scan_ssh_directories(Some(&ssh_dir), &[]).unwrap();
 

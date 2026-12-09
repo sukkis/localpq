@@ -11,3 +11,6 @@ pub mod finding;
 pub mod platform;
 pub mod report;
 pub mod ssh;
+
+#[cfg(test)]
+mod test_support;
