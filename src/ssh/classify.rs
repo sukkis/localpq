@@ -22,6 +22,18 @@ const RSA_MINIMUM_BITS: u32 = 3072;
 /// Key types ending in this are certificates wrapping another key type.
 const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
 
+/// ML-DSA certificate names that do not follow the rule above, with the key
+/// type inside. OpenSSH 10.6 names the final type's certificate with only
+/// `-cert`; the 10.4/10.5 experimental type dropped its `@openssh.com` before
+/// the usual suffix, so stripping the suffix alone would give the final type.
+const MLDSA_CERTIFICATES: [(&str, &str); 2] = [
+    ("ssh-mldsa44-ed25519-cert", "ssh-mldsa44-ed25519"),
+    (
+        "ssh-mldsa44-ed25519-cert-v01@openssh.com",
+        "ssh-mldsa44-ed25519@openssh.com",
+    ),
+];
+
 // --- Explanations (shown with --explain; written for non-experts) ----------
 
 const POST_QUANTUM_EXPLANATION: &str = "\
@@ -94,7 +106,7 @@ pub struct Assessment {
 /// Rate a key by its type and, for RSA, its size in bits (`None` if the size
 /// could not be read).
 pub fn classify_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
-    match key_type.strip_suffix(CERTIFICATE_SUFFIX) {
+    match certified_key_type(key_type) {
         Some(certified_key_type) => {
             let key_assessment = classify_plain_key(certified_key_type, rsa_bits);
             Assessment {
@@ -105,6 +117,16 @@ pub fn classify_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
         }
         None => classify_plain_key(key_type, rsa_bits),
     }
+}
+
+/// The key type inside a certificate, or `None` if `key_type` is not a
+/// certificate.
+fn certified_key_type(key_type: &str) -> Option<&str> {
+    MLDSA_CERTIFICATES
+        .iter()
+        .find(|(certificate, _)| *certificate == key_type)
+        .map(|(_, certified)| *certified)
+        .or_else(|| key_type.strip_suffix(CERTIFICATE_SUFFIX))
 }
 
 /// Rate a key type that is not a certificate.
@@ -206,18 +228,34 @@ mod tests {
         ("ssh-made-up-type", None),
     ];
 
-    /// Every plain case, plus each one as a certificate. Certificate names
-    /// drop a trailing `@openssh.com` before the suffix, as OpenSSH does
-    /// (`sk-ssh-ed25519@openssh.com` -> `sk-ssh-ed25519-cert-v01@openssh.com`).
+    /// Every plain case, plus each one as a certificate.
     fn all_cases() -> Vec<(String, Option<u32>)> {
         let mut cases = Vec::new();
         for (key_type, rsa_bits) in PLAIN_CASES {
-            let base = key_type.strip_suffix("@openssh.com").unwrap_or(key_type);
             cases.push((key_type.to_string(), rsa_bits));
-            cases.push((format!("{base}-cert-v01@openssh.com"), rsa_bits));
+            cases.push((certificate_name(key_type), rsa_bits));
         }
         cases
     }
+
+    /// The certificate type name for a key type, as OpenSSH names it.
+    /// Usually a trailing `@openssh.com` is dropped and `-cert-v01@openssh.com`
+    /// added (`sk-ssh-ed25519@openssh.com` -> `sk-ssh-ed25519-cert-v01@openssh.com`).
+    /// The final ML-DSA type (OpenSSH 10.6) only adds `-cert`.
+    fn certificate_name(key_type: &str) -> String {
+        if key_type == FINAL_MLDSA_KEY {
+            return FINAL_MLDSA_CERTIFICATE.to_string();
+        }
+        let base = key_type.strip_suffix("@openssh.com").unwrap_or(key_type);
+        format!("{base}-cert-v01@openssh.com")
+    }
+
+    const FINAL_MLDSA_KEY: &str = "ssh-mldsa44-ed25519";
+    /// OpenSSH 10.6 certificate for the final ML-DSA type: no `-v01@openssh.com`.
+    const FINAL_MLDSA_CERTIFICATE: &str = "ssh-mldsa44-ed25519-cert";
+    const EXPERIMENTAL_MLDSA_KEY: &str = "ssh-mldsa44-ed25519@openssh.com";
+    /// OpenSSH 10.4/10.5 certificate for the experimental ML-DSA type.
+    const EXPERIMENTAL_MLDSA_CERTIFICATE: &str = "ssh-mldsa44-ed25519-cert-v01@openssh.com";
 
     /// Messages share a report line with label, file name and key type.
     const MAX_MESSAGE_LENGTH: usize = 50;
@@ -301,10 +339,7 @@ mod tests {
     #[test]
     fn post_quantum_key_explanation_notes_the_smallest_size() {
         // Some European agencies list only ML-DSA-65 and -87.
-        for key_type in [
-            "ssh-mldsa44-ed25519",
-            "ssh-mldsa44-ed25519-cert-v01@openssh.com",
-        ] {
+        for key_type in [FINAL_MLDSA_KEY, FINAL_MLDSA_CERTIFICATE] {
             let explanation = explanation(key_type, None);
             assert!(explanation.contains("smallest"), "{explanation}");
             assert!(explanation.contains("ML-DSA-65"), "{explanation}");
@@ -386,15 +421,48 @@ mod tests {
             ("ssh-dss-cert-v01@openssh.com", None, Severity::Action),
             ("ssh-rsa-cert-v01@openssh.com", Some(2048), Severity::Action),
             ("ssh-rsa-cert-v01@openssh.com", Some(4096), Severity::Warn),
-            (
-                "ssh-mldsa44-ed25519-cert-v01@openssh.com",
-                None,
-                Severity::Ok,
-            ),
+            (FINAL_MLDSA_CERTIFICATE, None, Severity::Ok),
         ];
         for (key_type, rsa_bits, expected) in cases {
             assert_eq!(severity(key_type, rsa_bits), expected, "{key_type}");
         }
+    }
+
+    #[test]
+    fn final_mldsa_certificate_is_recognised() {
+        // OpenSSH 10.6 names it without the usual -cert-v01@openssh.com.
+        let assessment = classify_key(FINAL_MLDSA_CERTIFICATE, None);
+        assert_eq!(assessment.severity, Severity::Ok);
+        assert!(
+            assessment.message.contains("certificate"),
+            "{}",
+            assessment.message
+        );
+        assert!(
+            assessment.explanation.contains("certificate authority"),
+            "{}",
+            assessment.explanation
+        );
+    }
+
+    #[test]
+    fn experimental_mldsa_certificate_is_rated_like_the_experimental_key() {
+        // OpenSSH 10.4/10.5 named it ssh-mldsa44-ed25519-cert-v01@openssh.com;
+        // it is not the final type.
+        let key = classify_key(EXPERIMENTAL_MLDSA_KEY, None);
+        let certificate = classify_key(EXPERIMENTAL_MLDSA_CERTIFICATE, None);
+        assert_eq!(certificate.severity, key.severity);
+        assert_ne!(certificate.severity, Severity::Ok);
+        assert!(
+            certificate.message.contains("certificate"),
+            "{}",
+            certificate.message
+        );
+        assert!(
+            certificate.message.contains("experimental"),
+            "{}",
+            certificate.message
+        );
     }
 
     #[test]
