@@ -41,6 +41,10 @@ platform.rs        OS-specific knowledge (SSH dir, ssh program name)
   `ssh -Q kex` / `ssh -Q key`, because distributions backport changes; the
   `ssh -V` version is shown for information only. Only exact algorithm names
   count.
+- **Every ML-KEM hybrid is OK.** With X25519 or with the NIST curves
+  (FIPS-mode systems). Authorities differ on curves and sizes; localpq rates
+  what OpenSSH offers and mentions such preferences in explanations, not in
+  the rating.
 - **sntrup761-only key exchange is WARN.** It protects against recording
   today, but it is not the ML-KEM standard recommended by NIST and EU
   guidance. No post-quantum key exchange at all is ACTION.
