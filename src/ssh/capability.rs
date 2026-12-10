@@ -6,7 +6,9 @@
 //! number, decide the rating, because distributions backport changes.
 //!
 //! Key exchange:
-//! - Ok: ML-KEM hybrid (`mlkem768x25519-sha256`).
+//! - Ok: ML-KEM hybrid (`mlkem768x25519-sha256`, or the NIST-curve variants
+//!   `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384` from RFC 10042,
+//!   which e.g. FIPS-mode systems offer).
 //! - Warn: only the sntrup761 hybrid. Post-quantum, but not the ML-KEM
 //!   standard that NIST and EU guidance recommend.
 //! - Action: no post-quantum key exchange.
@@ -21,7 +23,14 @@
 use crate::finding::{Finding, Severity};
 use crate::ssh::version::OpenSshVersion;
 
-const MLKEM_KEX: &str = "mlkem768x25519-sha256";
+/// ML-KEM hybrid key exchanges with the classical algorithm each combines
+/// ML-KEM with. When several are supported, the first in this order is
+/// named; the order implies no ranking.
+const MLKEM_KEX_METHODS: [(&str, &str); 3] = [
+    ("mlkem768x25519-sha256", "X25519"),
+    ("mlkem768nistp256-sha256", "NIST curve P-256"),
+    ("mlkem1024nistp384-sha384", "NIST curve P-384"),
+];
 /// sntrup761 has had an IANA name since OpenSSH 9.9; older clients only
 /// know the `@openssh.com` one.
 const SNTRUP_KEX_NAMES: [&str; 2] = [
@@ -36,11 +45,11 @@ const CLIENT_SUBJECT: &str = "ssh client";
 
 // --- Explanations (shown with --explain; written for non-experts) ----------
 
+/// The part of the ML-KEM explanation after the method's name and its
+/// classical partner.
 const MLKEM_EXPLANATION: &str = "\
-Your ssh client supports mlkem768x25519-sha256: the post-quantum
-standard ML-KEM combined with the classical X25519. It protects
-your sessions against being recorded now and decrypted later by a
-quantum computer. Nothing to do here.";
+It protects your sessions against being recorded now and decrypted
+later by a quantum computer. Nothing to do here.";
 
 const SNTRUP_EXPLANATION: &str = "\
 Your ssh client supports sntrup761x25519: a post-quantum method
@@ -143,11 +152,18 @@ fn rate_key_exchange(version: &OpenSshVersion, kex_methods: &[String]) -> Findin
             "could not list key exchanges, not checked",
             KEX_NOT_LISTED_EXPLANATION.to_string(),
         )
-    } else if contains(kex_methods, MLKEM_KEX) {
+    } else if let Some((method, classical)) = MLKEM_KEX_METHODS
+        .iter()
+        .find(|(method, _)| contains(kex_methods, method))
+    {
         (
             Severity::Ok,
             "post-quantum key exchange (ML-KEM)",
-            MLKEM_EXPLANATION.to_string(),
+            format!(
+                "Your ssh client supports {method}: the post-quantum\n\
+                 standard ML-KEM combined with the classical {classical}.\n\
+                 {MLKEM_EXPLANATION}"
+            ),
         )
     } else if SNTRUP_KEX_NAMES
         .iter()
@@ -276,6 +292,9 @@ mod tests {
     // --- Rating ---------------------------------------------------------
 
     const MLKEM: &str = "mlkem768x25519-sha256";
+    /// ML-KEM hybrids with NIST curves (RFC 10042), e.g. in FIPS mode.
+    const MLKEM_NISTP256: &str = "mlkem768nistp256-sha256";
+    const MLKEM_NISTP384: &str = "mlkem1024nistp384-sha384";
     const SNTRUP_OPENSSH_NAME: &str = "sntrup761x25519-sha512@openssh.com";
     const SNTRUP_IANA_NAME: &str = "sntrup761x25519-sha512";
     const CLASSICAL_KEX: [&str; 3] = [
@@ -321,6 +340,8 @@ mod tests {
     fn all_findings() -> Vec<Finding> {
         let kex_cases = [
             with(&CLASSICAL_KEX, &[MLKEM]),
+            with(&CLASSICAL_KEX, &[MLKEM_NISTP256]),
+            with(&CLASSICAL_KEX, &[MLKEM_NISTP384]),
             with(&CLASSICAL_KEX, &[SNTRUP_OPENSSH_NAME]),
             names(&CLASSICAL_KEX),
             Vec::new(),
@@ -369,6 +390,70 @@ mod tests {
         let finding = kex_finding(&with(&CLASSICAL_KEX, &[MLKEM]));
         assert_eq!(finding.severity, Severity::Ok);
         assert!(finding.message.contains("ML-KEM"), "{}", finding.message);
+    }
+
+    #[test]
+    fn mlkem_with_nist_curves_is_ok() {
+        for name in [MLKEM_NISTP256, MLKEM_NISTP384] {
+            let finding = kex_finding(&with(&CLASSICAL_KEX, &[name]));
+            assert_eq!(finding.severity, Severity::Ok, "{name}");
+            assert!(finding.message.contains("ML-KEM"), "{}", finding.message);
+        }
+    }
+
+    #[test]
+    fn mlkem_explanation_names_the_method_found() {
+        for name in [MLKEM, MLKEM_NISTP256, MLKEM_NISTP384] {
+            let finding = kex_finding(&with(&CLASSICAL_KEX, &[name]));
+            assert!(
+                finding.explanation.contains(name),
+                "{}",
+                finding.explanation
+            );
+        }
+    }
+
+    #[test]
+    fn mlkem_nist_curve_explanation_does_not_mention_x25519() {
+        for name in [MLKEM_NISTP256, MLKEM_NISTP384] {
+            let finding = kex_finding(&with(&CLASSICAL_KEX, &[name]));
+            assert!(
+                !finding.explanation.contains("X25519"),
+                "{}",
+                finding.explanation
+            );
+        }
+    }
+
+    #[test]
+    fn several_mlkem_methods_name_them_in_a_fixed_order() {
+        // x25519 first, then nistp256, then nistp384, whatever ssh's order.
+        let finding = kex_finding(&with(
+            &CLASSICAL_KEX,
+            &[MLKEM_NISTP384, MLKEM_NISTP256, MLKEM],
+        ));
+        assert!(
+            finding.explanation.contains(MLKEM),
+            "{}",
+            finding.explanation
+        );
+        assert!(
+            !finding.explanation.contains(MLKEM_NISTP384),
+            "{}",
+            finding.explanation
+        );
+
+        let finding = kex_finding(&with(&CLASSICAL_KEX, &[MLKEM_NISTP384, MLKEM_NISTP256]));
+        assert!(
+            finding.explanation.contains(MLKEM_NISTP256),
+            "{}",
+            finding.explanation
+        );
+        assert!(
+            !finding.explanation.contains(MLKEM_NISTP384),
+            "{}",
+            finding.explanation
+        );
     }
 
     #[test]
