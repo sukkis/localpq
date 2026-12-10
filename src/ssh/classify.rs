@@ -27,7 +27,10 @@ const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
 const POST_QUANTUM_EXPLANATION: &str = "\
 This key combines ML-DSA-44, a post-quantum signature standardised
 by NIST, with the classical Ed25519. It stays secure as long as
-either part holds. Nothing to do.";
+either part holds. Nothing to do.
+ML-DSA-44 is the smallest standard size; some European agencies
+prefer the larger ML-DSA-65 or ML-DSA-87, which OpenSSH does not
+offer yet.";
 
 const EXPERIMENTAL_FORMAT_EXPLANATION: &str = "\
 This key uses the experimental ML-DSA format from OpenSSH 10.4.
@@ -293,6 +296,20 @@ mod tests {
     #[test]
     fn post_quantum_hybrid_key_is_ok() {
         assert_eq!(severity("ssh-mldsa44-ed25519", None), Severity::Ok);
+    }
+
+    #[test]
+    fn post_quantum_key_explanation_notes_the_smallest_size() {
+        // Some European agencies list only ML-DSA-65 and -87.
+        for key_type in [
+            "ssh-mldsa44-ed25519",
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com",
+        ] {
+            let explanation = explanation(key_type, None);
+            assert!(explanation.contains("smallest"), "{explanation}");
+            assert!(explanation.contains("ML-DSA-65"), "{explanation}");
+            assert!(explanation.contains("ML-DSA-87"), "{explanation}");
+        }
     }
 
     // --- Action ---------------------------------------------------------

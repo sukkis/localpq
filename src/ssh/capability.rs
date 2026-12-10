@@ -80,7 +80,10 @@ const MLDSA_EXPLANATION: &str = "\
 Your ssh client can create and use post-quantum keys
 (ssh-mldsa44-ed25519). To create one:
   ssh-keygen -t mldsa44-ed25519
-Servers you log in to need OpenSSH 10.6 or newer to accept it.";
+Servers you log in to need OpenSSH 10.6 or newer to accept it.
+It uses ML-DSA-44, the smallest standard size; some European
+agencies prefer the larger ML-DSA-65 or ML-DSA-87, which OpenSSH
+does not offer yet.";
 
 const NO_MLDSA_EXPLANATION: &str = "\
 Your ssh client cannot create post-quantum keys
@@ -525,6 +528,19 @@ mod tests {
     fn mldsa_key_support_is_ok() {
         let finding = keys_finding(&with(&CLASSICAL_KEYS, &[MLDSA_KEY]));
         assert_eq!(finding.severity, Severity::Ok);
+    }
+
+    #[test]
+    fn mldsa_explanation_notes_the_smallest_size() {
+        // Some European agencies list only ML-DSA-65 and -87.
+        let finding = keys_finding(&with(&CLASSICAL_KEYS, &[MLDSA_KEY]));
+        for wanted in ["smallest", "ML-DSA-65", "ML-DSA-87"] {
+            assert!(
+                finding.explanation.contains(wanted),
+                "{}",
+                finding.explanation
+            );
+        }
     }
 
     #[test]
