@@ -1,14 +1,22 @@
 //! End-to-end tests: run the real `localpq` binary as a separate process.
 //!
 //! Every run gets `HOME` pointed at an empty temporary directory, so the
-//! tests never look at the real `~/.ssh` of whoever runs them.
+//! tests never look at the real `~/.ssh` of whoever runs them, and `PATH`
+//! pointed at a directory that holds either nothing or a fake `ssh` script,
+//! so they never run the real `ssh` either.
+//!
+//! Unix only: the fake `ssh` is a `/bin/sh` script and the `HOME` handling
+//! is the Unix one. Revisit when other platforms are supported.
 //!
 //! The exact output layout is not tested here (that belongs to the report
 //! module); these tests check exit codes and that the right things appear.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard};
 
 const ED25519_LINE: &str = "ssh-ed25519 \
     AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f \
@@ -48,13 +56,71 @@ impl Drop for TestDir {
     }
 }
 
-/// Run localpq with `args`, with `HOME` set to `home`.
+const UBUNTU_VERSION: &str = "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13 30 Jan 2024";
+const SNTRUP_KEX: &str = "curve25519-sha256\\nsntrup761x25519-sha512@openssh.com\\n";
+const MLKEM_KEX: &str = "mlkem768x25519-sha256\\ncurve25519-sha256\\n";
+const CLASSICAL_KEX: &str = "curve25519-sha256\\necdh-sha2-nistp256\\n";
+const CLASSICAL_KEYS: &str = "ssh-ed25519\\nssh-rsa\\n";
+const MLDSA_KEYS: &str = "ssh-mldsa44-ed25519\\nssh-ed25519\\n";
+
+/// Writing a fake `ssh` while another test thread starts a process can make
+/// running it fail with "Text file busy" (ETXTBSY). Every test that writes a
+/// script or starts localpq therefore takes turns.
+static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    // A failed (panicked) test only poisons the lock; the data is ().
+    PROCESS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Directory used as `PATH`. It does not exist unless a fake `ssh` is
+/// written, so by default there is no `ssh` to find.
+fn bin_dir(home: &Path) -> PathBuf {
+    home.join("bin")
+}
+
+/// Run localpq with `args`, with `HOME` set to `home` and `PATH` to
+/// `<home>/bin`.
 fn run_localpq(home: &Path, args: &[&str]) -> Output {
+    let _turn = one_at_a_time();
+    run_unlocked(home, args)
+}
+
+fn run_unlocked(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_localpq"))
         .args(args)
         .env("HOME", home)
+        .env("PATH", bin_dir(home))
         .output()
         .unwrap()
+}
+
+/// A fake `ssh` that answers `-V` on stderr (like the real one) and
+/// `-Q kex` / `-Q key` on stdout.
+fn fake_ssh_script(version: &str, kex: &str, keys: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         case \"$1 $2\" in\n\
+         \"-V \") printf '%s\\n' '{version}' >&2 ;;\n\
+         \"-Q kex\") printf '{kex}' ;;\n\
+         \"-Q key\") printf '{keys}' ;;\n\
+         *) exit 1 ;;\n\
+         esac\n"
+    )
+}
+
+/// Put `script` as `ssh` into `<home>/bin` and run localpq.
+fn run_with_fake_ssh(home: &Path, script: &str, args: &[&str]) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+    let _turn = one_at_a_time();
+    let bin = bin_dir(home);
+    fs::create_dir_all(&bin).unwrap();
+    let ssh = bin.join("ssh");
+    fs::write(&ssh, script).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    run_unlocked(home, args)
 }
 
 fn stdout(output: &Output) -> String {
@@ -188,7 +254,7 @@ fn output_is_the_report_with_summary_and_hint() {
     );
     assert!(text.contains("    ACTION  id_dsa.pub"), "{text}");
     assert!(
-        text.contains("Summary: ACTION 1, WARN 0, INFO 0, OK 0\n"),
+        text.contains("Summary: ACTION 1, WARN 0, INFO 1, OK 0\n"),
         "{text}"
     );
     assert!(text.contains("Run with --explain"), "{text}");
@@ -252,13 +318,18 @@ fn home_ssh_directory_given_again_is_listed_once() {
 
 #[test]
 fn unusable_home_is_info_and_exits_zero() {
-    // HOME missing, or relative: ~/.ssh cannot be located.
+    // HOME missing, or relative: ~/.ssh cannot be located. PATH points at
+    // an empty directory, so no real ssh is run.
+    let empty_path = TestDir::new("unusable-home-path");
+    let _turn = one_at_a_time();
     let unset = Command::new(env!("CARGO_BIN_EXE_localpq"))
         .env_remove("HOME")
+        .env("PATH", empty_path.path())
         .output()
         .unwrap();
     let relative = Command::new(env!("CARGO_BIN_EXE_localpq"))
         .env("HOME", "relative/home")
+        .env("PATH", empty_path.path())
         .output()
         .unwrap();
 
@@ -268,4 +339,93 @@ fn unusable_home_is_info_and_exits_zero() {
         assert!(text.contains("  ~/.ssh\n"), "{text}");
         assert!(text.contains("home unknown"), "{text}");
     }
+}
+
+// --- OpenSSH client -----------------------------------------------------------
+
+#[test]
+fn missing_ssh_client_is_info_and_exits_zero() {
+    let home = TestDir::new("client-missing");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+
+    let output = run_localpq(home.path(), &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("OpenSSH client\n"), "{text}");
+    assert!(text.contains("OpenSSH client not found"), "{text}");
+}
+
+#[test]
+fn client_section_comes_before_ssh_keys() {
+    let home = TestDir::new("client-order");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(UBUNTU_VERSION, SNTRUP_KEX, CLASSICAL_KEYS);
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    let client = text.find("OpenSSH client\n").expect(&text);
+    let keys = text.find("SSH keys\n").expect(&text);
+    assert!(client < keys, "{text}");
+}
+
+#[test]
+fn sntrup_only_client_is_warn_and_exits_zero() {
+    let home = TestDir::new("client-sntrup");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(UBUNTU_VERSION, SNTRUP_KEX, CLASSICAL_KEYS);
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("WARN    key exchange"), "{text}");
+    assert!(text.contains("OpenSSH 9.6p1"), "{text}");
+}
+
+#[test]
+fn client_without_post_quantum_key_exchange_exits_one() {
+    let home = TestDir::new("client-classical");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(UBUNTU_VERSION, CLASSICAL_KEX, CLASSICAL_KEYS);
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("ACTION  key exchange"), "{text}");
+}
+
+#[test]
+fn modern_client_is_ok() {
+    let home = TestDir::new("client-modern");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(
+        "OpenSSH_10.6p1, OpenSSL 3.5.1 1 Jul 2025",
+        MLKEM_KEX,
+        MLDSA_KEYS,
+    );
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("OK      key exchange"), "{text}");
+    assert!(text.contains("OK      keys"), "{text}");
+}
+
+#[test]
+fn explain_names_the_full_client_version() {
+    let home = TestDir::new("client-explain");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(UBUNTU_VERSION, SNTRUP_KEX, CLASSICAL_KEYS);
+
+    let output = run_with_fake_ssh(home.path(), &script, &["--explain"]);
+    let text = stdout(&output);
+
+    assert!(
+        text.contains("Checked: OpenSSH 9.6p1 Ubuntu-3ubuntu13.20"),
+        "{text}"
+    );
 }
