@@ -42,8 +42,12 @@ Public docs live in the repo root:
 - `SECURITY.md` — current security posture, kept up to date continuously, in
   three brief sections: security features in place, accepted risks (with
   reasoning), and items to deal with later.
+- `SOURCES.md` — the guidance behind the ratings: per authority the
+  document, date, link and position; where authorities disagree and what
+  localpq does about it. Update it when a rating or its basis changes, and
+  at each review of the advice (note the review date at the top).
 
-When a feature is finished, review all three and update them as needed before
+When a feature is finished, review all four and update them as needed before
 the feature is considered done.
 
 `docs/` (including `docs/research/` for source notes) is private and

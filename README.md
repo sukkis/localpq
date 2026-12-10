@@ -41,6 +41,9 @@ earlier, and the estimated size of the machine needed keeps shrinking. A
 breakthrough might not be made public. Recorded data is already at risk, so
 act now: localpq shows where to start.
 
+[SOURCES.md](SOURCES.md) lists the guidance behind localpq's ratings, with
+links, and explains what localpq does where authorities disagree.
+
 ## What it does
 
 localpq checks two things.
