@@ -1,8 +1,9 @@
 //! Operating-system specific knowledge, kept in one place.
 //!
-//! Currently: where the user's SSH directory is. On Linux (and Unix in
-//! general) that is `$HOME/.ssh`. Other platforms are not supported yet;
-//! Windows will need `%USERPROFILE%\.ssh` here later.
+//! Currently: the name of the OpenSSH client program, and where the user's
+//! SSH directory is. On Linux (and Unix in general) that is `$HOME/.ssh`.
+//! Other platforms are not supported yet; Windows will need
+//! `%USERPROFILE%\.ssh` here later.
 //!
 //! The logic is a pure function of the home directory value so it can be
 //! tested without changing the real environment.
@@ -13,6 +14,10 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+
+/// The OpenSSH client, looked up on `PATH` when run. (On Windows the
+/// `.exe` is added by the system when starting it.)
+pub const SSH_PROGRAM: &str = "ssh";
 
 /// The current user's SSH directory, or `None` if it cannot be determined
 /// (no usable `HOME`, or a platform that is not supported yet).

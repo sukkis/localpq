@@ -2,6 +2,7 @@
 
 pub mod capability;
 pub mod classify;
+pub mod client;
 pub mod private_key;
 pub mod pubkey;
 pub mod scan;
