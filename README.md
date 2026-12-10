@@ -1,11 +1,12 @@
 # localpq
 
-**Is my computer ready for post-quantum cryptography?** localpq looks at the
-cryptography on your own computer and tells you, in plain language, whether
-you need to do anything.
+**Is my SSH safe against quantum computers, and do I need to do anything?**
+localpq checks your computer and answers both in plain language: what is
+already safe, what is safe today but not against a future quantum computer,
+and what to change, in order of urgency.
 
-The first version checks your **OpenSSH client** and your **SSH keys** on
-**Linux**.
+It checks your **OpenSSH client** (`ssh`) and your **SSH keys**, on
+**Linux**. More checks will follow.
 
 ## Why this matters
 
