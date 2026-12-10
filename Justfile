@@ -5,6 +5,6 @@ fmt:
     cargo fmt --check
 
 clippy:
-    cargo clippy -- -D warnings
+    cargo clippy --locked --all-targets -- -D warnings
 
 all: fmt clippy test
