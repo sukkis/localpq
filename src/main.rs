@@ -8,6 +8,8 @@ use localpq::cli::{self, Command, Options};
 use localpq::finding::{self, Finding};
 use localpq::platform;
 use localpq::report;
+use localpq::ssh::client::check_client;
+use std::ffi::OsStr;
 use std::process::ExitCode;
 
 const ERROR_EXIT_CODE: u8 = 2;
@@ -31,7 +33,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Scan everything first, then print. If a `--ssh-dir` directory cannot be
+/// Check everything first, then print. If a `--ssh-dir` directory cannot be
 /// read, report it and print nothing else, so the output is never half a
 /// report.
 fn run(options: &Options) -> ExitCode {
@@ -41,12 +43,20 @@ fn run(options: &Options) -> ExitCode {
         Ok(directories) => directories,
         Err(error) => return exit_with_error(&error.to_string()),
     };
+    let client_findings = check_client(OsStr::new(platform::SSH_PROGRAM));
 
-    print!("{}", report::render(&directories, options.explain));
+    print!(
+        "{}",
+        report::render(&client_findings, &directories, options.explain)
+    );
 
-    let all_findings: Vec<Finding> = directories
+    let all_findings: Vec<Finding> = client_findings
         .into_iter()
-        .flat_map(|directory| directory.findings)
+        .chain(
+            directories
+                .into_iter()
+                .flat_map(|directory| directory.findings),
+        )
         .collect();
     ExitCode::from(finding::exit_code(&all_findings))
 }

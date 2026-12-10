@@ -4,32 +4,68 @@
 cryptography on your own computer and tells you, in plain language, whether
 you need to do anything.
 
-The first version checks your **SSH keys** on **Linux**.
+The first version checks your **OpenSSH client** and your **SSH keys** on
+**Linux**.
 
 ## Why this matters
 
-Most of today's encryption relies on math problems that a large enough
-*quantum computer* could solve. No such computer exists yet, but attackers
-can already record encrypted traffic now and decrypt it later ("harvest now,
-decrypt later"). New, *post-quantum* algorithms are designed to resist
-quantum computers, and the software you use is starting to support them.
+Most of today's public-key cryptography relies on math problems that a large
+enough *quantum computer* could solve. No such computer exists yet, but
+attackers can already record encrypted traffic now and decrypt it later
+("harvest now, decrypt later"). New, *post-quantum* algorithms are designed
+to resist quantum computers, and the software you use is starting to support
+them.
 
-In December 2026 the US National Security Agency advised an immediate move to
-post-quantum cryptography, and major technology companies (among them Amazon,
-Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle)
-publicly backed that advice. There is no reason to panic, but there is good
-reason to start. localpq helps you see where you stand.
+Security authorities advise starting the move now:
+
+- **European Union.** The EU's list of agreed cryptographic mechanisms for
+  security certification (European Cybersecurity Certification Group, ECCG,
+  version 3.0, December 2026) recommends post-quantum algorithms, always
+  combined with a classical one ("hybrid"), and warns explicitly about
+  harvest now, decrypt later. It builds on guidance from, among others,
+  Germany's BSI and France's ANSSI.
+- **Finland.** The National Cyber Security Centre Finland (NCSC-FI, part of
+  Traficom) calls "harvest now, decrypt later" an acute threat and follows
+  the EU's coordinated roadmap. For algorithms it relies on the international
+  standards (ML-KEM, ML-DSA).
+- **United States.** In December 2026 the National Security Agency (NSA)
+  advised an immediate transition to post-quantum cryptography; major
+  technology companies publicly backed that advice.
+- **Your own country.** National cybersecurity agencies publish their own
+  recommendations; check yours as well.
+
+Nobody knows when a large enough quantum computer will exist, and a
+breakthrough might not be made public. Recorded data is already at risk, so
+act now: localpq shows where to start.
 
 ## What it does
 
-localpq looks at the SSH keys in `~/.ssh` (and any other directory you name)
-and rates each one:
+localpq checks two things.
+
+**Your OpenSSH client** (the `ssh` program you use). localpq asks the `ssh`
+found on your `PATH` for its version and for the methods it supports
+(`ssh -V`, `ssh -Q kex`, `ssh -Q key`). This does not connect anywhere. It
+rates:
+
+- **Key exchange**, which protects your sessions against being recorded now
+  and decrypted later. This is the most urgent part.
+  OK: ML-KEM is supported. WARN: only the older post-quantum method
+  sntrup761 (already protects you, but is not the recommended standard).
+  ACTION: no post-quantum key exchange at all.
+- **Keys**: whether your client can create post-quantum keys (OK), or not yet
+  (INFO, needs OpenSSH 10.6 or newer).
+
+The rating uses what `ssh` reports it supports, not just its version number,
+because Linux distributions often add changes to older versions.
+
+**Your SSH keys** in `~/.ssh` (and any other directory you name). Each key is
+rated:
 
 | Rating | Meaning | Example |
 |---|---|---|
 | **OK** | Already post-quantum ready. | an `ssh-mldsa44-ed25519` key |
 | **INFO** | Worth knowing; nothing to fix. | a file localpq could not assess |
-| **WARN** | Safe today, but not against a future quantum computer. Not urgent. | an Ed25519 key |
+| **WARN** | Safe today, but not against a future quantum computer. Less urgent than key exchange, but plan the change now. | an Ed25519 key |
 | **ACTION** | You should replace this now. | an old DSA key, a weak RSA key |
 
 localpq only **reads** files and only **reports**. It never changes anything,
@@ -61,18 +97,30 @@ localpq --help
 $ localpq
 localpq - post-quantum readiness check
 
+OpenSSH client
+    WARN    key exchange    OpenSSH 9.6p1     post-quantum, but not the ML-KEM standard
+    INFO    keys            OpenSSH 9.6p1     no post-quantum keys (needs OpenSSH 10.6+)
+
 SSH keys
   /home/user/.ssh
     WARN    id_ed25519.pub  ssh-ed25519       classical key, not quantum-safe
     ACTION  old_rsa.pub     ssh-rsa 2048 bit  weak RSA key, replace
 
-Summary: ACTION 1, WARN 1, INFO 0, OK 0
+Summary: ACTION 1, WARN 2, INFO 1, OK 0
 Run with --explain for what each finding means and how to fix it.
 ```
 
-Each line shows the rating, the file, the kind of key and a short message.
+Each line shows the rating, what was checked (part of the client, or a key
+file), the version or kind of key, and a short message.
 Run `localpq --explain` to get, below each line, what it means and the exact
 command to fix it.
+
+### Updating OpenSSH
+
+Distributions usually keep one OpenSSH version for a whole release and only
+add security fixes. Installing updates may therefore not bring a newer
+OpenSSH; a newer release of your operating system usually does. For example,
+Ubuntu 24.04 ships OpenSSH 9.6, which has sntrup761 but not ML-KEM.
 
 ### Exit codes
 
@@ -92,13 +140,17 @@ For use in scripts:
   keeps nothing but that yes/no answer.
 - **Key comments are never shown.** Public keys often end with a comment like
   `user@host`; localpq drops it.
-- **Nothing leaves your computer.** No network access at all.
+- **Nothing leaves your computer.** No network access at all. localpq runs
+  `ssh` only to ask for its version and supported methods; it names no host
+  and makes no connection.
 
 ## Limitations
 
 - Linux only for now (macOS and Windows are planned).
-- Only SSH keys are checked so far. Planned next: your OpenSSH version and
-  your SSH configuration (key exchange settings).
+- The OpenSSH client is checked for what it *supports*, not yet for what your
+  configuration *uses* (planned next). The SSH server (`sshd`) is not checked.
+- Only the `ssh` found on your `PATH` is checked. SSH used through other
+  programs is not.
 - Only the first key in a `.pub` file is checked. `authorized_keys` is not
   checked yet.
 - `~/.ssh` is found through the `HOME` environment variable. If yours is
@@ -106,64 +158,142 @@ For use in scripts:
 
 ## Glossary
 
+### Algorithms you may see in your report
+
+What each one is used for, whether it is safe today and against a future
+quantum computer, and how localpq rates it.
+
+| Name in the report | Used for | Status today | localpq |
+|---|---|---|---|
+| `mlkem768x25519-sha256` | key exchange | **Quantum-safe.** Hybrid of ML-KEM and X25519. ML-KEM is the recommended standard in the US (NIST) and the EU (ECCG). | OK |
+| `sntrup761x25519-sha512` | key exchange | **Quantum-safe, but not a recommended standard.** Hybrid of sntrup761 and X25519. Protects your sessions; not on the NIST or EU lists. Move to ML-KEM when you can. | WARN |
+| `curve25519-sha256`, `ecdh-sha2-…` | key exchange | **Safe today, not quantum-safe.** Recorded sessions could be decrypted once a large quantum computer exists. | ACTION if your `ssh` has nothing better |
+| `ssh-mldsa44-ed25519` | login key | **Quantum-safe.** Hybrid of ML-DSA and Ed25519. ML-DSA is recommended by NIST and the EU; the EU list prefers larger ML-DSA sizes than the "44" OpenSSH uses. The best option OpenSSH offers today. | OK |
+| `ssh-ed25519` | login key | **Safe today, not quantum-safe.** Less urgent than key exchange (an attacker would need a quantum computer at the moment you log in), but plan the change now: your servers need upgrading too, and a breakthrough may not be announced. | WARN |
+| `ecdsa-sha2-…` | login key | **Safe today, not quantum-safe.** As Ed25519. | WARN |
+| `ssh-rsa`, 3072 bits or more | login key | **Safe today, not quantum-safe.** As Ed25519. | WARN |
+| `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-…` | login key on a hardware security key | **Safe today, not quantum-safe.** Needs support in the device to change. | WARN |
+| `ssh-rsa`, under 3072 bits | login key | **Weak even today.** Replace it. | ACTION |
+| `ssh-dss` (DSA) | login key | **Obsolete.** Removed from OpenSSH 10.0; no longer works. | ACTION |
+| `ssh-mldsa44-ed25519@openssh.com` | login key | **Obsolete test format** from OpenSSH 10.4; no longer works. Create a new key. | ACTION |
+
+In short: **"quantum-safe"** means protected even against a future quantum
+computer; **"safe today, not quantum-safe"** means fine against today's
+computers, but not against a large quantum computer; **"weak"** or
+**"obsolete"** means replace it now.
+
+### Terms
+
 **Asymmetric (public-key) cryptography** — Cryptography with a key pair: a
 *private key* you keep secret and a *public key* you can share. SSH uses it
-to prove who you are without sending a password.
+to agree on a secret for each connection (key exchange) and to prove who you
+are (login keys). This is the kind of cryptography a quantum computer could
+break.
 
-**SSH** — "Secure Shell", the standard way to log in to other computers and
-servers securely, also used by tools like git.
+**Classical cryptography** — The algorithms in use before post-quantum ones:
+RSA, DSA, ECDSA, Ed25519, X25519. They are secure against today's computers
+(if large enough keys are used), but a large enough quantum computer could
+break them. A "classical key" is a key made with one of them.
 
-**SSH key** — Your SSH key pair. The private key usually lives in
-`~/.ssh/id_<type>`, the public key next to it in `~/.ssh/id_<type>.pub`.
+**Quantum computer** — A new kind of computer that, once large enough, could
+break classical public-key cryptography. None of that size exists yet, and
+nobody knows for certain when one will.
+
+**Harvest now, decrypt later** — Recording encrypted traffic today in order
+to decrypt it once a quantum computer exists. It threatens anything that must
+stay secret for years, which is why key exchange is the urgent part.
+
+**Post-quantum cryptography (PQC)** — Algorithms designed to stay secure even
+against quantum computers. The first standards were published by the US
+National Institute of Standards and Technology (NIST) in 2024 (ML-KEM,
+ML-DSA, SLH-DSA). The EU list (ECCG) recommends them too, and also
+FrodoKEM. They are newer and less studied than classical algorithms, which
+is why they are combined with one ("hybrid").
+
+**Hybrid** — Combining a classical and a post-quantum algorithm, so the result
+stays secure as long as *either* one holds. The EU list requires this for key
+exchange. All of OpenSSH's post-quantum options are hybrids.
+
+**Key exchange** — How the two ends of a connection agree on a secret that
+encrypts it. Protects what you send and receive. This is what harvest now,
+decrypt later attacks target, which makes it the most urgent part to make
+quantum-safe. You do not create anything for it; your `ssh` program and the
+server choose the method.
+
+**Login key (SSH key)** — Your SSH key pair, used to prove who you are when
+you log in. The private key usually lives in `~/.ssh/id_<type>`, the public
+key next to it in `~/.ssh/id_<type>.pub`. A quantum computer would only help
+an attacker who has it at the moment you log in, so replacing classical
+login keys is less urgent than key exchange.
 
 **`.pub` file** — The public half of an SSH key. Safe to share; this is what
 localpq reads.
 
-**Quantum computer** — A new kind of computer that, once large enough, could
-break the math behind today's public-key cryptography (RSA, DSA, ECDSA,
-Ed25519). None of that size exists yet.
+**ML-KEM** — Post-quantum key exchange, standardised by NIST (FIPS 203) and
+recommended by the EU list. In OpenSSH: `mlkem768x25519-sha256`, available
+from version 9.9 and the default since 10.0. *Status: quantum-safe.*
 
-**Post-quantum cryptography (PQC)** — New algorithms designed to stay secure
-even against quantum computers. Standardised by NIST in 2024.
+**sntrup761** — An earlier post-quantum key exchange method (Streamlined NTRU
+Prime), combined in OpenSSH with X25519 and its default from version 9.0 to
+9.9. *Status: quantum-safe as far as known, but not a recommended standard
+in the US or the EU.*
 
-**Classical key** — A key using pre-quantum algorithms (RSA, ECDSA, Ed25519).
-Secure today, but not against a future quantum computer.
+**X25519** — A classical key exchange method, the usual default before
+post-quantum methods. Inside OpenSSH's hybrids it adds classical protection.
+*Status alone: safe today, not quantum-safe.*
 
-**Hybrid** — Combining a classical and a post-quantum algorithm, so the result
-is secure as long as *either* holds. OpenSSH's post-quantum options are
-hybrids.
+**ML-DSA** — Post-quantum signatures (for login keys), standardised by NIST
+(FIPS 204) and recommended by the EU list, which prefers the larger sizes
+ML-DSA-65 and ML-DSA-87. *Status: quantum-safe.*
 
-**Ed25519** — A modern, fast classical signature algorithm; the usual default
-for new SSH keys today.
+**`ssh-mldsa44-ed25519`** — OpenSSH's post-quantum login key type, combining
+ML-DSA-44 with Ed25519. Available from OpenSSH 10.6; the servers you log in
+to need 10.6 or newer too. Create one with `ssh-keygen -t mldsa44-ed25519`.
+*Status: quantum-safe.*
 
-**RSA** — An older classical algorithm. Its strength depends on key size;
-under 3072 bits is considered weak even today.
+**Ed25519** — A modern classical signature algorithm; the usual default for
+new SSH login keys. *Status: safe today, not quantum-safe. Keep using it
+until your OpenSSH and your servers support `ssh-mldsa44-ed25519`.*
 
-**DSA** — An obsolete algorithm. Removed from OpenSSH in version 10.0; keys of
-this type no longer work.
+**ECDSA** — A classical signature algorithm based on elliptic curves (key
+types starting with `ecdsa-sha2-`). *Status: safe today, not quantum-safe.*
 
-**ECDSA** — A classical algorithm based on elliptic curves (key types starting
-with `ecdsa-sha2-`).
+**RSA** — An older classical algorithm. Its strength depends on key size.
+*Status: 3072 bits or more is safe today, not quantum-safe; under 3072 bits
+is weak even today.*
 
-**ML-DSA** — The NIST standard post-quantum *signature* algorithm (FIPS 204).
+**DSA** — An obsolete classical algorithm. *Status: obsolete; removed from
+OpenSSH 10.0, keys of this type no longer work.*
 
-**`ssh-mldsa44-ed25519`** — OpenSSH's hybrid post-quantum key type, combining
-ML-DSA-44 with Ed25519. Available from OpenSSH 10.6. Create one with
-`ssh-keygen -t mldsa44-ed25519`.
-
-**ML-KEM** — The NIST standard post-quantum *key exchange* algorithm
-(FIPS 203). OpenSSH uses it by default since version 10.0 to protect the
-connection itself.
-
-**Key exchange** — How the two ends of a connection agree on a secret to
-encrypt it. This is what "harvest now, decrypt later" attacks target, which
-makes it the most urgent part to make post-quantum.
-
-**Hardware (FIDO) key** — A key stored on a physical security key (key types
-starting with `sk-`). Still classical; a post-quantum version needs support
-in the device.
+**Hardware (FIDO) key** — A login key stored on a physical security key (key
+types starting with `sk-`). *Status: safe today, not quantum-safe;* a
+post-quantum version needs support in the device.
 
 **Certificate** — An SSH key signed by a certificate authority, used in some
-organisations instead of plain keys. Files end in `-cert.pub`.
+organisations instead of plain keys. Files end in `-cert.pub`. Its status is
+that of the key inside it.
+
+**SSH** — "Secure Shell", the standard way to log in to other computers and
+servers securely, also used by tools like git.
 
 **OpenSSH** — The SSH software used on almost all Linux and macOS systems.
+Its version looks like `9.6p1`; distributions add their own patch level, as
+in `9.6p1 Ubuntu-3ubuntu13.20`.
+
+**NIST** — The US National Institute of Standards and Technology. Published
+the first post-quantum standards in 2024.
+
+**ECCG** — The European Cybersecurity Certification Group, which advises the
+EU on security certification and publishes the EU's list of agreed
+cryptographic mechanisms. Supported by ENISA, the EU Agency for
+Cybersecurity.
+
+**BSI, ANSSI** — The national cybersecurity agencies of Germany and France.
+Their cryptography guidance is among the sources of the EU list.
+
+**NCSC-FI (Kyberturvallisuuskeskus)** — The National Cyber Security Centre
+Finland, part of the Finnish Transport and Communications Agency Traficom.
+Publishes Finnish guidance on the move to quantum-safe cryptography.
+
+**`PATH`** — The list of directories your system searches when you type a
+command such as `ssh`. localpq checks the same `ssh` you would run.

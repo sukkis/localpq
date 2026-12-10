@@ -52,9 +52,11 @@ and replace the old public key on your servers.";
 
 const CLASSICAL_EXPLANATION: &str = "\
 Safe against today's computers, but a large enough quantum computer
-could break it. Not urgent: an attacker would need such a computer
-at the moment you log in. When OpenSSH here and on your servers is
-version 10.6 or newer, consider a post-quantum key
+could break it. Less urgent than key exchange (an attacker would need
+such a computer at the moment you log in), but plan the change now:
+every server you log in to also needs OpenSSH 10.6 or newer, and a
+breakthrough may not be announced. When OpenSSH here and on your
+servers is version 10.6 or newer, switch to a post-quantum key
 (ssh-mldsa44-ed25519):
   ssh-keygen -t mldsa44-ed25519";
 
@@ -249,6 +251,28 @@ mod tests {
             assert!(
                 explanation.contains("ssh-keygen -t"),
                 "{key_type}: {explanation}"
+            );
+        }
+    }
+
+    /// Explanation text on one line, so checks do not depend on wrapping.
+    fn one_line(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn classical_key_explanation_says_plan_now_not_urgent() {
+        for (key_type, rsa_bits) in [
+            ("ssh-ed25519", None),
+            ("ecdsa-sha2-nistp256", None),
+            ("ssh-rsa", Some(3072)),
+        ] {
+            let text = one_line(&explanation(key_type, rsa_bits));
+            assert!(text.contains("plan the change now"), "{key_type}: {text}");
+            assert!(text.contains("may not be announced"), "{key_type}: {text}");
+            assert!(
+                !text.to_lowercase().contains("not urgent"),
+                "{key_type}: {text}"
             );
         }
     }

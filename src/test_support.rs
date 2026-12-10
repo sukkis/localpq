@@ -2,6 +2,7 @@
 //!
 //! - `TestDir`: a temporary directory that is removed again when the test
 //!   ends, also when it fails.
+//!   `write_executable` creates fake programs such as an `ssh` script.
 //! - Synthetic key data. These are not real keys: the bytes are made up but
 //!   laid out like real OpenSSH key data.
 
@@ -49,6 +50,16 @@ impl TestDir {
     pub fn write(&self, name: &str, content: &str) -> PathBuf {
         let path = self.path.join(name);
         fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// Write a file that can be run as a program (mode 0o755) and return
+    /// its path. Used for fake `ssh` scripts.
+    #[cfg(unix)]
+    pub fn write_executable(&self, name: &str, content: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.write(name, content);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 

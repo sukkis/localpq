@@ -34,3 +34,10 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked
+
+      # The runner image ships the OpenSSH client. This checks that localpq
+      # recognises a real ssh's output; it asserts no particular version.
+      - name: Smoke test against the real ssh
+        run: |
+          ssh -V
+          cargo test --locked --test real_ssh_smoke_test -- --ignored
