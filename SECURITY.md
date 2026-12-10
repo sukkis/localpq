@@ -6,7 +6,16 @@ accepted and why, and what is still to do.
 ## Security features
 
 - **Read-only.** localpq never writes, moves or changes files.
-- **No network access.** Everything happens on the local machine.
+- **No network access.** Everything happens on the local machine. The only
+  program localpq runs is `ssh`, with `-V`, `-Q kex` and `-Q key`: no host,
+  no connection, no keys involved.
+- **`ssh` cannot wait for input.** Its stdin is empty (`/dev/null`) (tested).
+- **`ssh` output is not echoed blindly.** Unrecognised `-V` output is never
+  printed; the distribution suffix of the version is shown only if it
+  consists of plain characters (tested). `-Q` names are only compared, never
+  printed.
+- **Query results are trusted only on success.** A `-Q` command that exits
+  with an error counts as "not checked", whatever it printed (tested).
 - **Private keys are not read.** A private key with a matching `.pub` file is
   never opened (tested: a readable private key next to its `.pub` produces
   no finding of its own, which opening it would). For a file without a
@@ -39,6 +48,13 @@ accepted and why, and what is still to do.
 - **Race between listing and opening.** A file replaced by a named pipe right
   after the directory listing could make localpq hang. Requires write access
   to the scanned directory; very unlikely.
+- **`ssh` is taken from `PATH`.** A different program named `ssh` earlier on
+  `PATH` would be run and rated instead. Whoever can change the user's `PATH`
+  already controls what runs when the user types `ssh`, so localpq adds no
+  new exposure; checking the user's actual client is the point.
+- **No timeout for `ssh`.** A broken or fake `ssh` that never exits would make
+  localpq hang (Ctrl-C ends it). The real `ssh -V` / `-Q` answer at once, and
+  the standard library offers no process timeout.
 - **`$HOME` is trusted** to locate `~/.ssh`. A manipulated `HOME` only changes
   which directory is read; nothing is written.
 
@@ -49,6 +65,11 @@ accepted and why, and what is still to do.
 - Show only recognised key types in the output. Today the key type field is
   printed as written, so a `known_hosts` line pasted into a `.pub` file would
   show its hostname.
+- Add a timeout for `ssh` (thread and kill, or a small dependency).
+- The SSH server (`sshd`) is not checked: its post-quantum support and its
+  `WarnWeakCrypto` setting.
+- Check what the client configuration actually uses (`ssh -G`), not only
+  what the client supports.
 - Keep the pinned `actions/checkout` commit up to date (manually or with an
   update bot).
 - Parse `#` comment lines and `authorized_keys` options before checking

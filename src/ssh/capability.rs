@@ -12,7 +12,7 @@
 //! - Action: no post-quantum key exchange.
 //!
 //! Keys: Ok if `ssh-mldsa44-ed25519` is supported, otherwise Info (keys only
-//! protect the login itself, so this is not urgent).
+//! protect the login itself, so this is less urgent than key exchange).
 //!
 //! An empty list means the client could not be asked; that is Info, "not
 //! checked". Only exact names count. This module is pure: it works on
@@ -75,10 +75,11 @@ Servers you log in to need OpenSSH 10.6 or newer to accept it.";
 
 const NO_MLDSA_EXPLANATION: &str = "\
 Your ssh client cannot create post-quantum keys
-(ssh-mldsa44-ed25519); that needs OpenSSH 10.6 or newer. Not
-urgent: keys protect the login, and an attacker would need a
-quantum computer at the moment you log in. Key exchange matters
-more.";
+(ssh-mldsa44-ed25519); that needs OpenSSH 10.6 or newer. Less
+urgent than key exchange (keys protect the login, and an attacker
+would need a quantum computer at the moment you log in), but plan
+the change now: every server you log in to also needs OpenSSH 10.6
+or newer, and a breakthrough may not be announced.";
 
 const KEYS_NOT_LISTED_EXPLANATION: &str = "\
 'ssh -Q key' gave no list of key types, so localpq could not check
@@ -453,6 +454,19 @@ mod tests {
         let finding = keys_finding(&with(&CLASSICAL_KEYS, &[EXPERIMENTAL_MLDSA_KEY]));
         assert_eq!(finding.severity, Severity::Info);
         assert!(finding.message.contains("10.6"), "{}", finding.message);
+    }
+
+    #[test]
+    fn no_mldsa_explanation_says_plan_now_not_urgent() {
+        let finding = keys_finding(&names(&CLASSICAL_KEYS));
+        let text = finding
+            .explanation
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("plan the change now"), "{text}");
+        assert!(text.contains("may not be announced"), "{text}");
+        assert!(!text.to_lowercase().contains("not urgent"), "{text}");
     }
 
     #[test]
