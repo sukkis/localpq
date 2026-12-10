@@ -81,6 +81,8 @@ Your ssh client can create and use post-quantum keys
 (ssh-mldsa44-ed25519). To create one:
   ssh-keygen -t mldsa44-ed25519
 Servers you log in to need OpenSSH 10.6 or newer to accept it.
+Many do not yet, including GitHub and the servers of most current
+distributions, so keep a classical key for those.
 It uses ML-DSA-44, the smallest standard size; some European
 agencies prefer the larger ML-DSA-65 or ML-DSA-87, which OpenSSH
 does not offer yet.";
@@ -528,6 +530,18 @@ mod tests {
     fn mldsa_key_support_is_ok() {
         let finding = keys_finding(&with(&CLASSICAL_KEYS, &[MLDSA_KEY]));
         assert_eq!(finding.severity, Severity::Ok);
+    }
+
+    #[test]
+    fn mldsa_explanation_says_many_servers_do_not_accept_it_yet() {
+        let finding = keys_finding(&with(&CLASSICAL_KEYS, &[MLDSA_KEY]));
+        for wanted in ["GitHub", "keep a classical key"] {
+            assert!(
+                finding.explanation.contains(wanted),
+                "{}",
+                finding.explanation
+            );
+        }
     }
 
     #[test]
