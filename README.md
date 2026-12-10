@@ -183,7 +183,7 @@ quantum computer, and how localpq rates it.
 | `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-…` | login key on a hardware security key | **Safe today, not quantum-safe.** Needs support in the device to change. | WARN |
 | `ssh-rsa`, under 3072 bits | login key | **Weak even today.** Replace it. | ACTION |
 | `ssh-dss` (DSA) | login key | **Obsolete.** Removed from OpenSSH 10.0; no longer works. | ACTION |
-| `ssh-mldsa44-ed25519@openssh.com` | login key | **Obsolete test format** from OpenSSH 10.4; no longer works. Create a new key. | ACTION |
+| `ssh-mldsa44-ed25519@openssh.com` | login key | **Experimental format** of OpenSSH 10.4 and 10.5; works only there, not from 10.6 on. Create a new key once your OpenSSH is 10.6 or newer. | WARN |
 
 In short: **"quantum-safe"** means protected even against a future quantum
 computer; **"safe today, not quantum-safe"** means fine against today's

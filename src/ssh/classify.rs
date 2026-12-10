@@ -4,14 +4,17 @@
 //! is and what to tell the user:
 //!
 //! - Ok: post-quantum hybrid key (`ssh-mldsa44-ed25519`).
-//! - Action: must be replaced now: the experimental ML-DSA format from
-//!   OpenSSH 10.4, DSA keys, and RSA keys under 3072 bits.
+//! - Action: must be replaced now: DSA keys and RSA keys under 3072 bits.
 //! - Warn: classical keys (Ed25519, ECDSA, RSA 3072+, hardware/FIDO keys).
 //!   Safe today, but not against a future quantum computer.
+//! - Warn: the experimental ML-DSA format of OpenSSH 10.4/10.5
+//!   (`ssh-mldsa44-ed25519@openssh.com`), which 10.6 no longer accepts. Key
+//!   files are rated without knowing the client version, so one rating and
+//!   text cover both.
 //! - Info: key types we do not recognise.
 //!
-//! Certificates (`<type>-cert-v01@openssh.com`) are rated like the key type
-//! they contain. This module is pure and knows nothing about files; the
+//! Certificates (`<type>-cert-v01@openssh.com`, and the ML-DSA names in
+//! `MLDSA_CERTIFICATES`) are rated like the key type they contain. This module is pure and knows nothing about files; the
 //! directory scan turns an `Assessment` into a `Finding`.
 
 use crate::finding::Severity;
@@ -45,11 +48,13 @@ prefer the larger ML-DSA-65 or ML-DSA-87, which OpenSSH does not
 offer yet.";
 
 const EXPERIMENTAL_FORMAT_EXPLANATION: &str = "\
-This key uses the experimental ML-DSA format from OpenSSH 10.4.
-OpenSSH 10.6 replaced it with the final format; keys in the old
-format no longer work. Create a new key:
+This key uses the experimental ML-DSA format of OpenSSH 10.4 and
+10.5. It works only there: OpenSSH 10.6 replaced it with the final
+format and cannot use this key. If your OpenSSH is 10.6 or newer
+(see the ssh client line in this report), create a new key:
   ssh-keygen -t mldsa44-ed25519
-and replace the old public key on every server that uses it.";
+and replace the old public key on every server that uses it. On
+10.4 or 10.5, plan to do that when you upgrade.";
 
 const DSA_EXPLANATION: &str = "\
 DSA is an old algorithm that OpenSSH removed in version 10.0, so
@@ -136,8 +141,8 @@ fn classify_plain_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
             assessment(Severity::Ok, "post-quantum key", POST_QUANTUM_EXPLANATION)
         }
         "ssh-mldsa44-ed25519@openssh.com" => assessment(
-            Severity::Action,
-            "experimental format, regenerate",
+            Severity::Warn,
+            "experimental, only OpenSSH 10.4/10.5",
             EXPERIMENTAL_FORMAT_EXPLANATION,
         ),
         "ssh-dss" => assessment(
@@ -350,12 +355,30 @@ mod tests {
     // --- Action ---------------------------------------------------------
 
     #[test]
-    fn experimental_mldsa_format_needs_action() {
-        assert_eq!(
-            severity("ssh-mldsa44-ed25519@openssh.com", None),
-            Severity::Action
+    fn experimental_mldsa_format_is_warn() {
+        // Works with OpenSSH 10.4/10.5, stops working from 10.6: localpq
+        // rates key files without knowing the client version, so one
+        // rating and text fit both.
+        assert_eq!(severity(EXPERIMENTAL_MLDSA_KEY, None), Severity::Warn);
+        assert!(message(EXPERIMENTAL_MLDSA_KEY, None).contains("experimental"));
+    }
+
+    #[test]
+    fn experimental_mldsa_explanation_fits_every_client_version() {
+        let text = one_line(&explanation(EXPERIMENTAL_MLDSA_KEY, None));
+        // Where it works and where it stops working.
+        for wanted in ["10.4", "10.5", "10.6"] {
+            assert!(text.contains(wanted), "{text}");
+        }
+        // Points to the client version shown in the same report.
+        assert!(text.contains("ssh client"), "{text}");
+        // How to replace it.
+        assert!(text.contains("ssh-keygen -t mldsa44-ed25519"), "{text}");
+        // Not the old claim that it no longer works, which is wrong on 10.4/10.5.
+        assert!(
+            !text.contains("keys in the old format no longer work"),
+            "{text}"
         );
-        assert!(message("ssh-mldsa44-ed25519@openssh.com", None).contains("regenerate"));
     }
 
     #[test]
