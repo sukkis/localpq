@@ -45,9 +45,12 @@ platform.rs        OS-specific knowledge (SSH dir, ssh program name)
   (FIPS-mode systems). Authorities differ on curves and sizes; localpq rates
   what OpenSSH offers and mentions such preferences in explanations, not in
   the rating.
-- **sntrup761-only key exchange is WARN.** It protects against recording
-  today, but it is not the ML-KEM standard recommended by NIST and EU
-  guidance. No post-quantum key exchange at all is ACTION.
+- **sntrup761-only key exchange is WARN.** It protects sessions that use it,
+  but it is not the ML-KEM standard recommended by NIST and EU guidance.
+  Ratings use what `ssh -Q` reports as built in, not what is offered by
+  default; on OpenSSH 8.9 sntrup761 is built in but ranked after classical
+  methods. Checking the offered list (`ssh -G`) is planned. No post-quantum
+  key exchange at all is ACTION.
 - **The `ssh` on `PATH`.** localpq checks the client the user actually runs.
   It runs it with empty stdin and no timeout (`-V` and `-Q` answer at once;
   the standard library has no process timeout).

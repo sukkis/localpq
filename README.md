@@ -53,7 +53,8 @@ rates:
 - **Key exchange**, which protects your sessions against being recorded now
   and decrypted later. This is the most urgent part.
   OK: ML-KEM is supported. WARN: only the older post-quantum method
-  sntrup761 (already protects you, but is not the recommended standard).
+  sntrup761 (protects sessions that use it, but is not the recommended
+  standard; OpenSSH 8.9 prefers classical methods unless configured).
   ACTION: no post-quantum key exchange at all.
 - **Keys**: whether your client can create post-quantum keys (OK), or not yet
   (INFO, needs OpenSSH 10.6 or newer).
@@ -174,7 +175,7 @@ quantum computer, and how localpq rates it.
 |---|---|---|---|
 | `mlkem768x25519-sha256` | key exchange | **Quantum-safe.** Hybrid of ML-KEM and X25519. ML-KEM is the recommended standard in the US (NIST) and the EU (ECCG). | OK |
 | `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` | key exchange | **Quantum-safe.** Hybrids of ML-KEM with the NIST curves P-256 or P-384, used for example on systems in FIPS mode such as Red Hat Enterprise Linux. | OK |
-| `sntrup761x25519-sha512` | key exchange | **Quantum-safe, but not a recommended standard.** Hybrid of sntrup761 and X25519. Protects your sessions; not on the NIST or EU lists. Move to ML-KEM when you can. | WARN |
+| `sntrup761x25519-sha512` | key exchange | **Quantum-safe, but not a recommended standard.** Hybrid of sntrup761 and X25519. Protects sessions that use it (the default from OpenSSH 9.0; 8.9 prefers classical methods); not on the NIST or EU lists. Move to ML-KEM when you can. | WARN |
 | `curve25519-sha256`, `ecdh-sha2-…` | key exchange | **Safe today, not quantum-safe.** Recorded sessions could be decrypted once a large quantum computer exists. | ACTION if your `ssh` has nothing better |
 | `ssh-mldsa44-ed25519` | login key | **Quantum-safe.** Hybrid of ML-DSA and Ed25519. ML-DSA is recommended by NIST and the EU; some European agencies prefer larger ML-DSA sizes than the "44" OpenSSH uses. The best option OpenSSH offers today. | OK |
 | `ssh-ed25519` | login key | **Safe today, not quantum-safe.** Less urgent than key exchange (an attacker would need a quantum computer at the moment you log in), but plan the change now: your servers need upgrading too, and a breakthrough may not be announced. | WARN |
