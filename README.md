@@ -35,7 +35,9 @@ Security authorities advise starting the move now:
 - **Your own country.** National cybersecurity agencies publish their own
   recommendations; check yours as well.
 
-Nobody knows when a large enough quantum computer will exist, and a
+Nobody knows when a large enough quantum computer will exist. Experts and
+agencies mostly expect one between about 2035 and 2040, with a real chance
+earlier, and the estimated size of the machine needed keeps shrinking. A
 breakthrough might not be made public. Recorded data is already at risk, so
 act now: localpq shows where to start.
 
@@ -58,6 +60,10 @@ rates:
 
 The rating uses what `ssh` reports it supports, not just its version number,
 because Linux distributions often add changes to older versions.
+
+localpq checks only your own client, not the servers you connect to. From
+OpenSSH 10.1, `ssh` itself warns when a connection does not use post-quantum
+key exchange.
 
 **Your SSH keys** in `~/.ssh` (and any other directory you name). Each key is
 rated:
@@ -167,9 +173,10 @@ quantum computer, and how localpq rates it.
 | Name in the report | Used for | Status today | localpq |
 |---|---|---|---|
 | `mlkem768x25519-sha256` | key exchange | **Quantum-safe.** Hybrid of ML-KEM and X25519. ML-KEM is the recommended standard in the US (NIST) and the EU (ECCG). | OK |
+| `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` | key exchange | **Quantum-safe.** Hybrids of ML-KEM with the NIST curves P-256 or P-384, used for example on systems in FIPS mode such as Red Hat Enterprise Linux. | OK |
 | `sntrup761x25519-sha512` | key exchange | **Quantum-safe, but not a recommended standard.** Hybrid of sntrup761 and X25519. Protects your sessions; not on the NIST or EU lists. Move to ML-KEM when you can. | WARN |
 | `curve25519-sha256`, `ecdh-sha2-…` | key exchange | **Safe today, not quantum-safe.** Recorded sessions could be decrypted once a large quantum computer exists. | ACTION if your `ssh` has nothing better |
-| `ssh-mldsa44-ed25519` | login key | **Quantum-safe.** Hybrid of ML-DSA and Ed25519. ML-DSA is recommended by NIST and the EU; the EU list prefers larger ML-DSA sizes than the "44" OpenSSH uses. The best option OpenSSH offers today. | OK |
+| `ssh-mldsa44-ed25519` | login key | **Quantum-safe.** Hybrid of ML-DSA and Ed25519. ML-DSA is recommended by NIST and the EU; some European agencies prefer larger ML-DSA sizes than the "44" OpenSSH uses. The best option OpenSSH offers today. | OK |
 | `ssh-ed25519` | login key | **Safe today, not quantum-safe.** Less urgent than key exchange (an attacker would need a quantum computer at the moment you log in), but plan the change now: your servers need upgrading too, and a breakthrough may not be announced. | WARN |
 | `ecdsa-sha2-…` | login key | **Safe today, not quantum-safe.** As Ed25519. | WARN |
 | `ssh-rsa`, 3072 bits or more | login key | **Safe today, not quantum-safe.** As Ed25519. | WARN |
@@ -194,7 +201,9 @@ break.
 **Classical cryptography** — The algorithms in use before post-quantum ones:
 RSA, DSA, ECDSA, Ed25519, X25519. They are secure against today's computers
 (if large enough keys are used), but a large enough quantum computer could
-break them. A "classical key" is a key made with one of them.
+break them. A "classical key" is a key made with one of them. Elliptic-curve
+keys (Ed25519, ECDSA) are no safer than RSA against a quantum computer;
+current estimates make them easier to break.
 
 **Quantum computer** — A new kind of computer that, once large enough, could
 break classical public-key cryptography. None of that size exists yet, and
@@ -232,7 +241,9 @@ localpq reads.
 
 **ML-KEM** — Post-quantum key exchange, standardised by NIST (FIPS 203) and
 recommended by the EU list. In OpenSSH: `mlkem768x25519-sha256`, available
-from version 9.9 and the default since 10.0. *Status: quantum-safe.*
+from version 9.9 and the default since 10.0. Systems in FIPS mode may offer
+`mlkem768nistp256-sha256` or `mlkem1024nistp384-sha384` instead, which
+combine ML-KEM with NIST curves. *Status: quantum-safe.*
 
 **sntrup761** — An earlier post-quantum key exchange method (Streamlined NTRU
 Prime), combined in OpenSSH with X25519 and its default from version 9.0 to
@@ -244,12 +255,15 @@ post-quantum methods. Inside OpenSSH's hybrids it adds classical protection.
 *Status alone: safe today, not quantum-safe.*
 
 **ML-DSA** — Post-quantum signatures (for login keys), standardised by NIST
-(FIPS 204) and recommended by the EU list, which prefers the larger sizes
-ML-DSA-65 and ML-DSA-87. *Status: quantum-safe.*
+(FIPS 204) and recommended by the EU list. Some European agencies, and the
+EU list, prefer the larger sizes ML-DSA-65 and ML-DSA-87. *Status:
+quantum-safe.*
 
 **`ssh-mldsa44-ed25519`** — OpenSSH's post-quantum login key type, combining
 ML-DSA-44 with Ed25519. Available from OpenSSH 10.6; the servers you log in
-to need 10.6 or newer too. Create one with `ssh-keygen -t mldsa44-ed25519`.
+to need 10.6 or newer too. Many do not yet, including GitHub and most
+current distributions, so keep a classical key for those. Create one with
+`ssh-keygen -t mldsa44-ed25519`.
 *Status: quantum-safe.*
 
 **Ed25519** — A modern classical signature algorithm; the usual default for
