@@ -53,11 +53,12 @@ later by a quantum computer. Nothing to do here.";
 
 const SNTRUP_EXPLANATION: &str = "\
 Your ssh client supports sntrup761x25519: a post-quantum method
-combined with the classical X25519. Sessions using it are
-already protected against being recorded now and decrypted later. But
-sntrup761 is not the standard that NIST and EU guidance recommend:
-that is ML-KEM, available from OpenSSH 9.9 and the default since
-10.0. Update OpenSSH when you can.";
+combined with the classical X25519. Sessions that use it are protected
+against being recorded now and decrypted later. OpenSSH 9.0 and newer
+use it by default; OpenSSH 8.9 prefers classical methods unless
+configured otherwise. sntrup761 is also not the standard that NIST
+and EU guidance recommend: that is ML-KEM, available from OpenSSH 9.9
+and the default since 10.0. Update OpenSSH when you can.";
 
 const NO_POST_QUANTUM_KEX_EXPLANATION: &str = "\
 Your ssh client supports no post-quantum key exchange. Someone who
@@ -481,13 +482,22 @@ mod tests {
     }
 
     #[test]
-    fn sntrup_explanation_says_sessions_are_already_protected() {
+    fn sntrup_explanation_says_when_sessions_are_protected() {
+        // OpenSSH 8.9 has sntrup761 but prefers classical methods by default,
+        // so "already protected" would be wrong there.
         let finding = kex_finding(&with(&CLASSICAL_KEX, &[SNTRUP_OPENSSH_NAME]));
+        let text = finding
+            .explanation
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            finding.explanation.contains("already protected"),
-            "{}",
-            finding.explanation
+            text.contains("Sessions that use it are protected"),
+            "{text}"
         );
+        assert!(text.contains("9.0"), "{text}");
+        assert!(text.contains("8.9"), "{text}");
+        assert!(!text.contains("already protected"), "{text}");
     }
 
     #[test]
