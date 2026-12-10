@@ -42,7 +42,7 @@ fn run(options: &Options) -> ExitCode {
         Err(error) => return exit_with_error(&error.to_string()),
     };
 
-    print!("{}", report::render(&directories, options.explain));
+    print!("{}", report::render(&[], &directories, options.explain));
 
     let all_findings: Vec<Finding> = directories
         .into_iter()
