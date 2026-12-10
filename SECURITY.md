@@ -24,6 +24,9 @@ accepted and why, and what is still to do.
   bytes, so malformed or hostile files produce a "not assessed" finding, not
   a crash.
 - **Zero dependencies.** No third-party code in the build.
+- **Locked-down CI.** The GitHub Actions workflow has a read-only token, does
+  not keep git credentials after checkout, pins the one third-party action
+  (`actions/checkout`) to a commit hash, and builds with `--locked`.
 
 ## Accepted risks
 
@@ -46,5 +49,7 @@ accepted and why, and what is still to do.
 - Show only recognised key types in the output. Today the key type field is
   printed as written, so a `known_hosts` line pasted into a `.pub` file would
   show its hostname.
+- Keep the pinned `actions/checkout` commit up to date (manually or with an
+  update bot).
 - Parse `#` comment lines and `authorized_keys` options before checking
   `authorized_keys`.
