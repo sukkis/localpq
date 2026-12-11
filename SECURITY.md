@@ -28,6 +28,10 @@ accepted and why, and what is still to do.
   it is an exact OpenSSH name localpq knows; anything else shows as
   "unknown type", so a `known_hosts` or `authorized_keys` line saved as a
   `.pub` file does not reveal its host name or options (tested).
+- **`.pub` files are read only up to 64 KiB.** A larger file gives an INFO
+  finding "too large" and is not read further, so a huge file in a scanned
+  directory cannot make localpq use much memory (tested at and over the
+  limit).
 - **Special files are skipped.** Sockets and named pipes in a scanned
   directory are not opened (opening a pipe could hang). Tested with a socket;
   pipes take the same path but cannot be created without extra code.
@@ -64,7 +68,6 @@ accepted and why, and what is still to do.
 
 ## To do
 
-- Cap the size of `.pub` files read (e.g. 64 KiB).
 - Report broken symlinks named `*.pub` instead of skipping them silently.
 - Add a timeout for `ssh` (thread and kill, or a small dependency).
 - The SSH server (`sshd`) is not checked: its post-quantum support and its

@@ -27,6 +27,10 @@ use std::path::Path;
 
 const PUBLIC_KEY_EXTENSION: &str = ".pub";
 
+/// Largest `.pub` file read, in bytes. Real public keys and certificates are
+/// a few KiB at most; anything bigger is not read in full.
+pub(crate) const PUBLIC_KEY_SIZE_LIMIT: usize = 64 * 1024;
+
 /// Shown in place of a key type localpq does not know by name.
 const UNKNOWN_TYPE_DETAIL: &str = "unknown type";
 
@@ -43,6 +47,9 @@ const INVALID_EXPLANATION: &str = "\
 The first line does not look like a public key, which should be a
 key type followed by key data (e.g. ssh-ed25519 AAAA...).";
 
+const TOO_LARGE_EXPLANATION: &str = "\
+This file is larger than 64 KiB. A public key is much smaller, so
+this is probably not a key file; localpq did not read it.";
 const EXTRA_LINES_EXPLANATION: &str = "\
 This file contains more than one line. A .pub file normally holds
 one key; localpq checked only the first.";
@@ -100,13 +107,24 @@ fn has_public_key_partner(file_name: &OsStr, file_names: &BTreeSet<OsString>) ->
 /// Findings for one `.pub` file: the rating of its first non-empty line, plus
 /// an Info finding if more lines follow.
 fn scan_public_key_file(path: &Path, subject: &str) -> Vec<Finding> {
-    let Ok(content) = fs::read_to_string(path) else {
-        return vec![info(
-            subject,
-            "unreadable",
-            "could not be read, not assessed",
-            UNREADABLE_EXPLANATION,
-        )];
+    let content = match read_public_key_file(path) {
+        Ok(content) => content,
+        Err(PublicKeyFileError::TooLarge) => {
+            return vec![info(
+                subject,
+                "too large",
+                "larger than 64 KiB, not assessed",
+                TOO_LARGE_EXPLANATION,
+            )];
+        }
+        Err(PublicKeyFileError::Unreadable) => {
+            return vec![info(
+                subject,
+                "unreadable",
+                "could not be read, not assessed",
+                UNREADABLE_EXPLANATION,
+            )];
+        }
     };
 
     let mut lines = content.lines().filter(|line| !line.trim().is_empty());
@@ -131,6 +149,31 @@ fn scan_public_key_file(path: &Path, subject: &str) -> Vec<Finding> {
         ));
     }
     findings
+}
+
+/// Why a `.pub` file's text could not be had.
+enum PublicKeyFileError {
+    /// Larger than `PUBLIC_KEY_SIZE_LIMIT`.
+    TooLarge,
+    /// Could not be opened or read, or is not valid UTF-8.
+    Unreadable,
+}
+
+/// Read a `.pub` file as text, reading at most one byte more than
+/// `PUBLIC_KEY_SIZE_LIMIT` (enough to tell that it is too large).
+fn read_public_key_file(path: &Path) -> Result<String, PublicKeyFileError> {
+    let file = File::open(path).map_err(|_| PublicKeyFileError::Unreadable)?;
+
+    let read_limit = u64::try_from(PUBLIC_KEY_SIZE_LIMIT + 1).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    file.take(read_limit)
+        .read_to_end(&mut bytes)
+        .map_err(|_| PublicKeyFileError::Unreadable)?;
+
+    if bytes.len() > PUBLIC_KEY_SIZE_LIMIT {
+        return Err(PublicKeyFileError::TooLarge);
+    }
+    String::from_utf8(bytes).map_err(|_| PublicKeyFileError::Unreadable)
 }
 
 /// Rate one public key line. The comment is dropped by `parse_line` and never
@@ -217,7 +260,7 @@ fn info(subject: &str, detail: &str, message: &str, explanation: &str) -> Findin
 
 #[cfg(test)]
 mod tests {
-    use super::scan_directory;
+    use super::{PUBLIC_KEY_SIZE_LIMIT, scan_directory};
     use crate::finding::{Finding, Severity};
     use crate::ssh::private_key::PRIVATE_KEY_HEADER_LIMIT;
     use crate::test_support::{ED25519_BLOB, TestDir, ed25519_line};
@@ -408,6 +451,7 @@ mod tests {
         dir.write("deploy_key", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
         dir.write("broken.pub", "not-a-key\n");
         dir.write("empty.pub", "");
+        dir.write("huge.pub", &"x".repeat(PUBLIC_KEY_SIZE_LIMIT + 1));
         dir.write(
             "keys.pub",
             &format!(
@@ -419,7 +463,7 @@ mod tests {
 
         let findings = scan_directory(dir.path()).unwrap();
 
-        assert_eq!(findings.len(), 5);
+        assert_eq!(findings.len(), 6);
         for finding in &findings {
             assert!(
                 finding.message.chars().count() <= 50,
@@ -565,6 +609,46 @@ mod tests {
     }
 
     // --- Privacy and safety guarantees --------------------------------------
+
+    /// An Ed25519 key line whose comment pads it to exactly `size` bytes.
+    fn ed25519_line_of_size(size: usize) -> String {
+        let without_padding = ed25519_line("");
+        let padding = size - without_padding.len();
+        ed25519_line(&"x".repeat(padding))
+    }
+
+    #[test]
+    fn public_key_file_at_the_size_limit_is_rated() {
+        let dir = TestDir::new("size-limit");
+        let line = ed25519_line_of_size(PUBLIC_KEY_SIZE_LIMIT);
+        assert_eq!(line.len(), PUBLIC_KEY_SIZE_LIMIT);
+        dir.write("id_ed25519.pub", &line);
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].detail, "ssh-ed25519");
+    }
+
+    #[test]
+    fn public_key_file_over_the_size_limit_gives_info() {
+        let dir = TestDir::new("too-large");
+        dir.write(
+            "id_ed25519.pub",
+            &ed25519_line_of_size(PUBLIC_KEY_SIZE_LIMIT + 1),
+        );
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, Severity::Info);
+        assert_eq!(findings[0].detail, "too large");
+    }
+
+    #[test]
+    fn size_limit_is_64_kib() {
+        assert_eq!(PUBLIC_KEY_SIZE_LIMIT, 64 * 1024);
+    }
 
     #[test]
     fn files_without_public_key_are_read_only_up_to_the_limit() {
