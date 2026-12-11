@@ -23,6 +23,9 @@ const SSH_DIR_EQUALS_PREFIX: &str = "--ssh-dir=";
 pub const HELP_TEXT: &str = "\
 localpq - check this computer for post-quantum readiness
 
+Checks your SSH keys and what your OpenSSH client (ssh) supports.
+Reads only public keys, changes nothing, makes no network connections.
+
 Usage: localpq [OPTIONS]
 
 Options:
@@ -233,6 +236,14 @@ mod tests {
     fn help_text_mentions_every_option() {
         for option in ["--ssh-dir", "--explain", "--help", "--version"] {
             assert!(HELP_TEXT.contains(option), "{option}");
+        }
+    }
+
+    #[test]
+    fn help_text_says_what_is_checked() {
+        let one_line = HELP_TEXT.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in ["SSH keys", "OpenSSH client"] {
+            assert!(one_line.contains(phrase), "{phrase}");
         }
     }
 
