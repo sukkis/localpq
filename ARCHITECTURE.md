@@ -41,6 +41,9 @@ platform.rs        OS-specific knowledge (SSH dir, ssh program name)
   `ssh -Q kex` / `ssh -Q key`, because distributions backport changes; the
   `ssh -V` version is shown for information only. Only exact algorithm names
   count.
+- **Exact key type names only.** Key files are rated and shown by exact
+  OpenSSH type names; anything else is "unknown type" and never printed, as
+  it may be a host name or other private text.
 - **Every ML-KEM hybrid is OK.** With X25519 or with the NIST curves
   (FIPS-mode systems). Authorities differ on curves and sizes; localpq rates
   what OpenSSH offers and mentions such preferences in explanations, not in

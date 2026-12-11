@@ -151,6 +151,9 @@ For use in scripts:
   keeps nothing but that yes/no answer.
 - **Key comments are never shown.** Public keys often end with a comment like
   `user@host`; localpq drops it.
+- **Only known key types are shown.** Anything else in a `.pub` file (for
+  example a host name from a copied `known_hosts` line) shows as
+  "unknown type".
 - **Nothing leaves your computer.** No network access at all. localpq runs
   `ssh` only to ask for its version and supported methods; it names no host
   and makes no connection.

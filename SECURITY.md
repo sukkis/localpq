@@ -24,6 +24,10 @@ accepted and why, and what is still to do.
   recognised).
 - **Key comments are dropped** when parsing and never appear in output,
   including `--explain` (tested).
+- **Only recognised key types are shown.** The key type is printed only if
+  it is an exact OpenSSH name localpq knows; anything else shows as
+  "unknown type", so a `known_hosts` or `authorized_keys` line saved as a
+  `.pub` file does not reveal its host name or options (tested).
 - **Special files are skipped.** Sockets and named pipes in a scanned
   directory are not opened (opening a pipe could hang). Tested with a socket;
   pipes take the same path but cannot be created without extra code.
@@ -62,9 +66,6 @@ accepted and why, and what is still to do.
 
 - Cap the size of `.pub` files read (e.g. 64 KiB).
 - Report broken symlinks named `*.pub` instead of skipping them silently.
-- Show only recognised key types in the output. Today the key type field is
-  printed as written, so a `known_hosts` line pasted into a `.pub` file would
-  show its hostname.
 - Add a timeout for `ssh` (thread and kill, or a small dependency).
 - The SSH server (`sshd`) is not checked: its post-quantum support and its
   `WarnWeakCrypto` setting.

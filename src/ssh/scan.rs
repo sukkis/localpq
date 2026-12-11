@@ -16,7 +16,7 @@
 
 use crate::base64;
 use crate::finding::{Finding, Severity};
-use crate::ssh::classify::classify_key;
+use crate::ssh::classify::{classify_key, is_recognised_key_type};
 use crate::ssh::private_key::{PRIVATE_KEY_HEADER_LIMIT, looks_like_private_key};
 use crate::ssh::pubkey::{parse_line, rsa_key_bits};
 use std::collections::BTreeSet;
@@ -26,6 +26,9 @@ use std::io::{self, Read};
 use std::path::Path;
 
 const PUBLIC_KEY_EXTENSION: &str = ".pub";
+
+/// Shown in place of a key type localpq does not know by name.
+const UNKNOWN_TYPE_DETAIL: &str = "unknown type";
 
 // Explanations for files that could not be assessed (shown with --explain).
 
@@ -151,9 +154,14 @@ fn assess_public_key_line(line: &str, subject: &str) -> Finding {
         None
     };
 
-    let detail = match rsa_bits {
-        Some(bits) => format!("{} {bits} bit", key.key_type),
-        None => key.key_type.clone(),
+    // Show only exact, known key type names: anything else may be private,
+    // e.g. the host name at the start of a pasted known_hosts line.
+    let detail = if !is_recognised_key_type(&key.key_type) {
+        String::from(UNKNOWN_TYPE_DETAIL)
+    } else if let Some(bits) = rsa_bits {
+        format!("{} {bits} bit", key.key_type)
+    } else {
+        key.key_type.clone()
     };
 
     let assessment = classify_key(&key.key_type, rsa_bits);
@@ -308,6 +316,43 @@ mod tests {
                 finding.subject, finding.detail, finding.message, finding.explanation
             );
             assert!(!text.contains("private-comment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn host_names_in_pasted_lines_never_appear_in_findings() {
+        // A known_hosts line (plain or hashed host name) or an authorized_keys
+        // line with options, saved as a .pub file: the first field is not a
+        // key type and is not shown.
+        let dir = TestDir::new("pasted");
+        dir.write(
+            "known-host.pub",
+            &format!("private-host.example.com ssh-ed25519 {ED25519_BLOB}\n"),
+        );
+        dir.write(
+            "look-alike.pub",
+            &format!("ecdsa-sha2-private-host.example.com {ED25519_BLOB}\n"),
+        );
+        dir.write(
+            "hashed-host.pub",
+            &format!("|1|cHJpdmF0ZS1ob3N0|aGFzaA== ssh-ed25519 {ED25519_BLOB}\n"),
+        );
+        dir.write(
+            "options.pub",
+            &format!("from=\"private-host.example.com\" ssh-ed25519 {ED25519_BLOB}\n"),
+        );
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(findings.len(), 4);
+        for finding in findings {
+            assert_eq!(finding.detail, "unknown type", "{}", finding.subject);
+            let text = format!(
+                "{} {} {} {}",
+                finding.subject, finding.detail, finding.message, finding.explanation
+            );
+            assert!(!text.contains("private-host"), "{text}");
+            assert!(!text.contains("cHJpdmF0ZS1ob3N0"), "{text}");
         }
     }
 
@@ -490,7 +535,7 @@ mod tests {
                 ("a-single-word.pub", Severity::Info, "invalid"),
                 ("b-empty.pub", Severity::Info, "empty"),
                 ("c-blank-lines.pub", Severity::Info, "empty"),
-                ("d-unknown-type.pub", Severity::Info, "this"),
+                ("d-unknown-type.pub", Severity::Info, "unknown type"),
             ]
         );
     }
