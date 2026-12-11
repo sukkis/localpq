@@ -11,11 +11,14 @@
 //!   (`ssh-mldsa44-ed25519@openssh.com`), which 10.6 no longer accepts. Key
 //!   files are rated without knowing the client version, so one rating and
 //!   text cover both.
-//! - Info: key types we do not recognise.
+//! - Info: key types we do not recognise. Only exact OpenSSH names are
+//!   recognised, so that the scan can show recognised names and hide
+//!   anything else (such as a host name from a pasted `known_hosts` line).
 //!
-//! Certificates (`<type>-cert-v01@openssh.com`, and the ML-DSA names in
-//! `MLDSA_CERTIFICATES`) are rated like the key type they contain. This module is pure and knows nothing about files; the
-//! directory scan turns an `Assessment` into a `Finding`.
+//! Certificates (`<type>-cert-v01@openssh.com`, and the names in
+//! `IRREGULAR_CERTIFICATES`) are rated like the key type they contain. This
+//! module is pure and knows nothing about files; the directory scan turns an
+//! `Assessment` into a `Finding`.
 
 use crate::finding::Severity;
 
@@ -25,15 +28,24 @@ const RSA_MINIMUM_BITS: u32 = 3072;
 /// Key types ending in this are certificates wrapping another key type.
 const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
 
-/// ML-DSA certificate names that do not follow the rule above, with the key
-/// type inside. OpenSSH 10.6 names the final type's certificate with only
-/// `-cert`; the 10.4/10.5 experimental type dropped its `@openssh.com` before
-/// the usual suffix, so stripping the suffix alone would give the final type.
-const MLDSA_CERTIFICATES: [(&str, &str); 2] = [
+/// Certificate names that do not follow the rule above, with the key type
+/// inside. OpenSSH 10.6 names the final ML-DSA type's certificate with only
+/// `-cert`. Types ending in `@openssh.com` drop it before the usual suffix, so
+/// stripping the suffix alone would give the wrong type (for the experimental
+/// ML-DSA type, the final one).
+const IRREGULAR_CERTIFICATES: [(&str, &str); 4] = [
     ("ssh-mldsa44-ed25519-cert", "ssh-mldsa44-ed25519"),
     (
         "ssh-mldsa44-ed25519-cert-v01@openssh.com",
         "ssh-mldsa44-ed25519@openssh.com",
+    ),
+    (
+        "sk-ssh-ed25519-cert-v01@openssh.com",
+        "sk-ssh-ed25519@openssh.com",
+    ),
+    (
+        "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
     ),
 ];
 
@@ -127,16 +139,35 @@ pub fn classify_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
 /// The key type inside a certificate, or `None` if `key_type` is not a
 /// certificate.
 fn certified_key_type(key_type: &str) -> Option<&str> {
-    MLDSA_CERTIFICATES
+    IRREGULAR_CERTIFICATES
         .iter()
         .find(|(certificate, _)| *certificate == key_type)
         .map(|(_, certified)| *certified)
         .or_else(|| key_type.strip_suffix(CERTIFICATE_SUFFIX))
 }
 
+/// Whether `key_type` is an OpenSSH key or certificate type that localpq
+/// knows by its exact name. Only such names are safe to show in the report.
+pub fn is_recognised_key_type(key_type: &str) -> bool {
+    let plain_key_type = certified_key_type(key_type).unwrap_or(key_type);
+    classify_known_plain_key(plain_key_type, None).is_some()
+}
+
 /// Rate a key type that is not a certificate.
 fn classify_plain_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
-    match key_type {
+    classify_known_plain_key(key_type, rsa_bits).unwrap_or_else(|| {
+        assessment(
+            Severity::Info,
+            "unknown key type, not assessed",
+            UNKNOWN_TYPE_EXPLANATION,
+        )
+    })
+}
+
+/// Rate a key type that is not a certificate, or `None` if it is not one of
+/// the exact names localpq knows.
+fn classify_known_plain_key(key_type: &str, rsa_bits: Option<u32>) -> Option<Assessment> {
+    let rated = match key_type {
         "ssh-mldsa44-ed25519" => {
             assessment(Severity::Ok, "post-quantum key", POST_QUANTUM_EXPLANATION)
         }
@@ -151,19 +182,17 @@ fn classify_plain_key(key_type: &str, rsa_bits: Option<u32>) -> Assessment {
             DSA_EXPLANATION,
         ),
         "ssh-rsa" => classify_rsa(rsa_bits),
-        "ssh-ed25519" => classical_key(),
-        _ if key_type.starts_with("ecdsa-sha2-") => classical_key(),
-        _ if key_type.starts_with("sk-") => assessment(
+        "ssh-ed25519" | "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521" => {
+            classical_key()
+        }
+        "sk-ssh-ed25519@openssh.com" | "sk-ecdsa-sha2-nistp256@openssh.com" => assessment(
             Severity::Warn,
             "hardware key, not quantum-safe",
             HARDWARE_EXPLANATION,
         ),
-        _ => assessment(
-            Severity::Info,
-            "unknown key type, not assessed",
-            UNKNOWN_TYPE_EXPLANATION,
-        ),
-    }
+        _ => return None,
+    };
+    Some(rated)
 }
 
 /// Rate an RSA key by its size.
@@ -201,7 +230,7 @@ fn assessment(severity: Severity, message: &str, explanation: &str) -> Assessmen
 
 #[cfg(test)]
 mod tests {
-    use super::{Assessment, classify_key};
+    use super::{Assessment, classify_key, is_recognised_key_type};
     use crate::finding::Severity;
 
     fn severity(key_type: &str, rsa_bits: Option<u32>) -> Severity {
@@ -426,6 +455,51 @@ mod tests {
         ] {
             assert_eq!(severity(key_type, None), Severity::Warn);
             assert!(message(key_type, None).contains("hardware"));
+        }
+    }
+
+    // --- Recognised key types ---------------------------------------------
+
+    /// Not key types: look-alikes of known prefixes, and what a pasted
+    /// `known_hosts` or `authorized_keys` line has first (host name, hashed
+    /// host name, options).
+    const NOT_KEY_TYPES: [&str; 6] = [
+        "ecdsa-sha2-host.example.com",
+        "sk-host.example.com",
+        "host.example.com",
+        "host.example.com-cert-v01@openssh.com",
+        "|1|c2FsdA==|aGFzaA==",
+        "no-pty",
+    ];
+
+    #[test]
+    fn every_rated_key_type_is_recognised() {
+        for (key_type, rsa_bits) in all_cases() {
+            let rated = severity(&key_type, rsa_bits) != Severity::Info
+                || !message(&key_type, rsa_bits).contains("unknown");
+            assert_eq!(is_recognised_key_type(&key_type), rated, "{key_type}");
+        }
+    }
+
+    #[test]
+    fn all_ecdsa_curves_are_recognised() {
+        for key_type in [
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+            "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        ] {
+            assert!(is_recognised_key_type(key_type), "{key_type}");
+        }
+    }
+
+    #[test]
+    fn only_exact_key_type_names_are_recognised() {
+        for not_a_key_type in NOT_KEY_TYPES {
+            assert!(!is_recognised_key_type(not_a_key_type), "{not_a_key_type}");
+            assert!(
+                message(not_a_key_type, None).contains("unknown key type"),
+                "{not_a_key_type}"
+            );
         }
     }
 

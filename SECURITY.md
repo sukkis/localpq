@@ -24,11 +24,23 @@ accepted and why, and what is still to do.
   recognised).
 - **Key comments are dropped** when parsing and never appear in output,
   including `--explain` (tested).
+- **Only recognised key types are shown.** The key type is printed only if
+  it is an exact OpenSSH name localpq knows; anything else shows as
+  "unknown type", so a `known_hosts` or `authorized_keys` line saved as a
+  `.pub` file does not reveal its host name or options (tested).
+- **`.pub` files are read only up to 64 KiB.** A larger file gives an INFO
+  finding "too large" and is not read further, so a huge file in a scanned
+  directory cannot make localpq use much memory (tested at and over the
+  limit).
 - **Special files are skipped.** Sockets and named pipes in a scanned
   directory are not opened (opening a pipe could hang). Tested with a socket;
   pipes take the same path but cannot be created without extra code.
 - **No recursion; symlinked directories are not followed.** Prevents loops
   and accidental scans of large trees.
+- **Broken `*.pub` links are reported, not hidden.** A link that points
+  nowhere (or loops) gives an INFO finding "broken link"; where it points is
+  not shown, as the path may be private. A private key next to a broken
+  `.pub` link is still treated as half of a pair and not opened (tested).
 - **Defensive parsing.** Key data lengths are checked against the available
   bytes, so malformed or hostile files produce a "not assessed" finding, not
   a crash.
@@ -60,11 +72,6 @@ accepted and why, and what is still to do.
 
 ## To do
 
-- Cap the size of `.pub` files read (e.g. 64 KiB).
-- Report broken symlinks named `*.pub` instead of skipping them silently.
-- Show only recognised key types in the output. Today the key type field is
-  printed as written, so a `known_hosts` line pasted into a `.pub` file would
-  show its hostname.
 - Add a timeout for `ssh` (thread and kill, or a small dependency).
 - The SSH server (`sshd`) is not checked: its post-quantum support and its
   `WarnWeakCrypto` setting.
