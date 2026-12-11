@@ -19,7 +19,7 @@ use crate::finding::{Finding, Severity};
 use crate::ssh::classify::{classify_key, is_recognised_key_type};
 use crate::ssh::private_key::{PRIVATE_KEY_HEADER_LIMIT, looks_like_private_key};
 use crate::ssh::pubkey::{parse_line, rsa_key_bits};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -50,6 +50,10 @@ key type followed by key data (e.g. ssh-ed25519 AAAA...).";
 const TOO_LARGE_EXPLANATION: &str = "\
 This file is larger than 64 KiB. A public key is much smaller, so
 this is probably not a key file; localpq did not read it.";
+const BROKEN_LINK_EXPLANATION: &str = "\
+This is a symbolic link to a file that does not exist (or a link that
+leads back to itself). If the key it pointed to has moved, update or
+remove the link.";
 const EXTRA_LINES_EXPLANATION: &str = "\
 This file contains more than one line. A .pub file normally holds
 one key; localpq checked only the first.";
@@ -57,16 +61,23 @@ one key; localpq checked only the first.";
 /// Scan one directory (not its subdirectories) and return findings sorted by
 /// file name. Fails only if the directory itself cannot be read.
 pub fn scan_directory(dir: &Path) -> io::Result<Vec<Finding>> {
-    let file_names = regular_file_names(dir)?;
+    let entries = scannable_entries(dir)?;
     let mut findings = Vec::new();
 
-    for file_name in &file_names {
+    for (file_name, kind) in &entries {
         let path = dir.join(file_name);
         let subject = file_name.to_string_lossy();
 
-        if is_public_key_file(file_name) {
+        if *kind == EntryKind::BrokenPublicKeyLink {
+            findings.push(info(
+                &subject,
+                "broken link",
+                "link points nowhere, not assessed",
+                BROKEN_LINK_EXPLANATION,
+            ));
+        } else if is_public_key_file(file_name) {
             findings.extend(scan_public_key_file(&path, &subject));
-        } else if has_public_key_partner(file_name, &file_names) {
+        } else if has_public_key_partner(file_name, &entries) {
             // Private key of a pair: everything we need is in the .pub file.
             continue;
         } else if starts_like_private_key(&path) {
@@ -77,31 +88,55 @@ pub fn scan_directory(dir: &Path) -> io::Result<Vec<Finding>> {
     Ok(findings)
 }
 
-/// Names of the regular files in `dir`, sorted. Symlinks are followed, so a
-/// symlink to a file counts and a symlink to a directory does not. Entries
-/// that cannot be inspected (e.g. broken symlinks) are left out.
-fn regular_file_names(dir: &Path) -> io::Result<BTreeSet<OsString>> {
-    let mut names = BTreeSet::new();
+/// What a directory entry worth looking at is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    /// A regular file, or a symlink to one.
+    File,
+    /// A symlink named `*.pub` that leads to nothing: a missing target or a
+    /// loop.
+    BrokenPublicKeyLink,
+}
+
+/// The entries of `dir` worth looking at, sorted by name: regular files and
+/// broken `*.pub` symlinks. Symlinks are followed, so a symlink to a file
+/// counts and a symlink to a directory does not. Other entries that cannot
+/// be inspected are left out.
+fn scannable_entries(dir: &Path) -> io::Result<BTreeMap<OsString, EntryKind>> {
+    let mut entries = BTreeMap::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let is_regular_file = fs::metadata(entry.path())
-            .map(|metadata| metadata.is_file())
-            .unwrap_or(false);
-        if is_regular_file {
-            names.insert(entry.file_name());
+        let file_name = entry.file_name();
+        let kind = match fs::metadata(entry.path()) {
+            Ok(metadata) if metadata.is_file() => Some(EntryKind::File),
+            Ok(_) => None,
+            Err(_) if is_public_key_file(&file_name) && is_symlink(&entry.path()) => {
+                Some(EntryKind::BrokenPublicKeyLink)
+            }
+            Err(_) => None,
+        };
+        if let Some(kind) = kind {
+            entries.insert(file_name, kind);
         }
     }
-    Ok(names)
+    Ok(entries)
+}
+
+/// Whether `path` itself is a symlink (not followed).
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 fn is_public_key_file(file_name: &OsStr) -> bool {
     file_name.to_string_lossy().ends_with(PUBLIC_KEY_EXTENSION)
 }
 
-fn has_public_key_partner(file_name: &OsStr, file_names: &BTreeSet<OsString>) -> bool {
+fn has_public_key_partner(file_name: &OsStr, entries: &BTreeMap<OsString, EntryKind>) -> bool {
     let mut partner = file_name.to_os_string();
     partner.push(PUBLIC_KEY_EXTENSION);
-    file_names.contains(&partner)
+    entries.contains_key(&partner)
 }
 
 /// Findings for one `.pub` file: the rating of its first non-empty line, plus
@@ -521,6 +556,59 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("linked.pub")).unwrap();
 
         assert_eq!(scan_directory(dir.path()).unwrap(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_public_key_symlink_gives_info() {
+        // Points nowhere: a missing target, and a link to itself (a loop).
+        let dir = TestDir::new("symlink-broken");
+        std::os::unix::fs::symlink(
+            dir.path().join("private-target/missing.pub"),
+            dir.path().join("id_work.pub"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.path().join("loop.pub"), dir.path().join("loop.pub"))
+            .unwrap();
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(subjects(&findings), ["id_work.pub", "loop.pub"]);
+        for finding in &findings {
+            assert_eq!(finding.severity, Severity::Info);
+            assert_eq!(finding.detail, "broken link");
+            // Where the link points is not shown: it may be a private path.
+            let text = format!("{} {}", finding.message, finding.explanation);
+            assert!(!text.contains("private-target"), "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_symlink_not_named_pub_is_skipped() {
+        let dir = TestDir::new("symlink-broken-other");
+        std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("id_work")).unwrap();
+
+        assert_eq!(scan_directory(dir.path()).unwrap(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_key_with_broken_public_key_symlink_is_not_opened() {
+        // The broken .pub still marks id_work as one half of a pair, so the
+        // private key is not opened and gives no "private key only" finding.
+        let dir = TestDir::new("symlink-broken-pair");
+        dir.write("id_work", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        std::os::unix::fs::symlink(
+            dir.path().join("missing.pub"),
+            dir.path().join("id_work.pub"),
+        )
+        .unwrap();
+
+        let findings = scan_directory(dir.path()).unwrap();
+
+        assert_eq!(subjects(&findings), ["id_work.pub"]);
+        assert_eq!(findings[0].detail, "broken link");
     }
 
     // --- Unusual .pub files -----------------------------------------------

@@ -37,6 +37,10 @@ accepted and why, and what is still to do.
   pipes take the same path but cannot be created without extra code.
 - **No recursion; symlinked directories are not followed.** Prevents loops
   and accidental scans of large trees.
+- **Broken `*.pub` links are reported, not hidden.** A link that points
+  nowhere (or loops) gives an INFO finding "broken link"; where it points is
+  not shown, as the path may be private. A private key next to a broken
+  `.pub` link is still treated as half of a pair and not opened (tested).
 - **Defensive parsing.** Key data lengths are checked against the available
   bytes, so malformed or hostile files produce a "not assessed" finding, not
   a crash.
@@ -68,7 +72,6 @@ accepted and why, and what is still to do.
 
 ## To do
 
-- Report broken symlinks named `*.pub` instead of skipping them silently.
 - Add a timeout for `ssh` (thread and kill, or a small dependency).
 - The SSH server (`sshd`) is not checked: its post-quantum support and its
   `WarnWeakCrypto` setting.

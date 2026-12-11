@@ -79,7 +79,8 @@ platform.rs        OS-specific knowledge (SSH dir, ssh program name)
   Linux/Unix is implemented; other platforms get a stub.
 - **No recursion, symlinked files followed, symlinked directories not.**
   `~/.ssh` is flat by convention; following directory links risks loops and
-  scanning far more than intended.
+  scanning far more than intended. A broken `*.pub` link is reported, so a
+  key that silently went missing is noticed; other broken links are ignored.
 - **Messages short, explanations separate.** One line per finding by default;
   `--explain` adds plain-language advice with the exact fix command.
 
