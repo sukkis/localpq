@@ -1,5 +1,5 @@
-//! Checks for OpenSSH: key inventory, client version and capabilities, and
-//! (in progress) the client's effective configuration.
+//! Checks for OpenSSH: key inventory, and the client's version, capabilities
+//! and effective configuration.
 
 pub mod capability;
 pub mod classify;

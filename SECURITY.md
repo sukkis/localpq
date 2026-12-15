@@ -7,8 +7,16 @@ accepted and why, and what is still to do.
 
 - **Read-only.** localpq never writes, moves or changes files.
 - **No network access.** Everything happens on the local machine. The only
-  program localpq runs is `ssh`, with `-V`, `-Q kex` and `-Q key`: no host,
-  no connection, no keys involved.
+  program localpq runs is `ssh`, with `-V`, `-Q kex`, `-Q key` and
+  `-G localpq.invalid`: no connection, no keys involved. The only host
+  named is the reserved `localpq.invalid` (RFC 2606).
+- **`ssh -G` makes no DNS lookups.** A configuration with hostname
+  canonicalisation (`CanonicalizeHostname`, `CanonicalDomains`,
+  `CanonicalizePermittedCNAMEs`) would make `-G` look up names such as
+  `localpq.invalid.<domain>`: traffic leaving the machine, and possibly a
+  wildcard answer that changes which settings apply. localpq always passes
+  `-o CanonicalizeHostname=no -o CanonicalizePermittedCNAMEs=none`, which
+  override the configuration files (tested: exact arguments).
 - **`ssh` cannot wait for input.** Its stdin is empty (`/dev/null`) (tested).
 - **`ssh` cannot hang localpq.** Each run is killed after 10 seconds and
   counts as "not checked". Output is read while it runs, so a full pipe
@@ -19,8 +27,13 @@ accepted and why, and what is still to do.
   printed; the distribution suffix of the version is shown only if it
   consists of plain characters (tested). `-Q` names are only compared, never
   printed.
-- **Query results are trusted only on success.** A `-Q` command that exits
-  with an error counts as "not checked", whatever it printed (tested).
+- **Query results are trusted only on success.** A `-Q` or `-G` command that
+  exits with an error counts as "not checked", whatever it printed (tested).
+- **Only two settings are kept from `ssh -G`.** Its output also holds user
+  names, host names, identity file paths and proxy commands. localpq keeps
+  only `kexalgorithms` and `warnweakcrypto`; the rest is dropped while
+  parsing and never reaches the report, including `--explain` (tested end
+  to end).
 - **Private keys are not read.** A private key with a matching `.pub` file is
   never opened (tested: a readable private key next to its `.pub` produces
   no finding of its own, which opening it would). For a file without a
@@ -59,9 +72,6 @@ accepted and why, and what is still to do.
 - **Lenient base64 decoding.** Unused trailing bits before `=` padding are
   ignored (`Zh==` decodes like `Zg==`). Harmless: decoded data is only used to
   read key metadata (RSA key size), never for cryptographic operations.
-- **`.pub` files are read whole**, with no size limit. Only the user's own or
-  explicitly named directories are scanned, so an attacker would already
-  need write access there.
 - **Race between listing and opening.** A file replaced by a named pipe right
   after the directory listing could make localpq hang. Requires write access
   to the scanned directory; very unlikely.
@@ -71,13 +81,29 @@ accepted and why, and what is still to do.
   new exposure; checking the user's actual client is the point.
 - **`$HOME` is trusted** to locate `~/.ssh`. A manipulated `HOME` only changes
   which directory is read; nothing is written.
+- **`ssh -G` runs `Match exec` commands.** Evaluating the configuration runs
+  any `Match exec` commands in it, as every `ssh` call does; such a command
+  could, for example, test a network connection. localpq itself connects
+  nowhere. They are the user's own (or the system's) configured commands;
+  skipping `-G` when a configuration contains `exec` would mean reading
+  ssh configurations, `Include`s and all, ourselves, which is complex and
+  unreliable. A `Match exec` command still running when its `ssh` is killed
+  by the timeout keeps running until it finishes.
+- **Settings for specific hosts are not checked.** `-G` runs only for
+  `localpq.invalid`, so a `Host` or `Match` block for a particular server
+  (for example `Host oldbox` with a classical-only `KexAlgorithms`) is not
+  seen. Checking them would need host names from the configuration, which
+  would then appear in, or have to be hidden from, the report. Not planned.
+- **No configuration check before OpenSSH 8.8.** Those clients do not know
+  `CanonicalizePermittedCNAMEs=none`, so `-G` fails and localpq rates only
+  what the client supports, with an INFO "configuration not checked". Running
+  `-G` without that option could make DNS lookups; an opt-in flag for it was
+  rejected (small gain: none of these clients has ML-KEM).
 
 ## To do
 
 - The SSH server (`sshd`) is not checked: its post-quantum support and its
   `WarnWeakCrypto` setting.
-- Check what the client configuration actually uses (`ssh -G`), not only
-  what the client supports.
 - Keep the pinned `actions/checkout` commit up to date (manually or with an
   update bot).
 - Parse `#` comment lines and `authorized_keys` options before checking

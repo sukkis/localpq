@@ -49,25 +49,32 @@ links, and explains what localpq does where authorities disagree.
 localpq checks two things.
 
 **Your OpenSSH client** (the `ssh` program you use). localpq asks the `ssh`
-found on your `PATH` for its version and for the methods it supports
-(`ssh -V`, `ssh -Q kex`, `ssh -Q key`). This does not connect anywhere. It
-rates:
+found on your `PATH` for its version, the methods it supports and the
+settings your configuration gives it (`ssh -V`, `ssh -Q kex`, `ssh -Q key`,
+`ssh -G`). This does not connect anywhere. It rates:
 
 - **Key exchange**, which protects your sessions against being recorded now
-  and decrypted later. This is the most urgent part.
-  OK: ML-KEM is supported. WARN: only the older post-quantum method
-  sntrup761 (protects sessions that use it, but is not the recommended
-  standard; OpenSSH 8.9 prefers classical methods unless configured).
-  ACTION: no post-quantum key exchange at all.
+  and decrypted later. This is the most urgent part. What counts is the
+  method your `ssh` offers **first**: a server uses the first method in your
+  list that it also supports.
+  OK: ML-KEM first. WARN: the older post-quantum method sntrup761 first
+  (protects your sessions, but is not the recommended standard).
+  ACTION: a classical method first, even if post-quantum methods come later
+  or are supported but switched off by your configuration (`--explain`
+  shows the line to add), or no post-quantum key exchange at all.
 - **Keys**: whether your client can create post-quantum keys (OK), or not yet
   (INFO, needs OpenSSH 10.6 or newer).
+- **The post-quantum warning**: from OpenSSH 10.1, `ssh` warns when a
+  connection does not use post-quantum key exchange, for example because the
+  server does not support it. WARN if your configuration switches this
+  warning off (`WarnWeakCrypto no`).
 
-The rating uses what `ssh` reports it supports, not just its version number,
-because Linux distributions often add changes to older versions.
+The rating uses what `ssh` reports, not just its version number, because
+Linux distributions often add changes to older versions. If localpq cannot
+read your configuration (always the case before OpenSSH 8.8), it rates what
+your `ssh` supports and says the configuration was not checked (INFO).
 
-localpq checks only your own client, not the servers you connect to. From
-OpenSSH 10.1, `ssh` itself warns when a connection does not use post-quantum
-key exchange.
+localpq checks only your own client, not the servers you connect to.
 
 **Your SSH keys** in `~/.ssh` (and any other directory you name). Each key is
 rated:
@@ -155,14 +162,23 @@ For use in scripts:
   example a host name from a copied `known_hosts` line) shows as
   "unknown type".
 - **Nothing leaves your computer.** No network access at all. localpq runs
-  `ssh` only to ask for its version and supported methods; it names no host
-  and makes no connection.
+  `ssh` only to ask for its version, supported methods and configuration. It
+  makes no connection, and the only host it names is `localpq.invalid`, a
+  reserved name, with DNS lookups switched off. From your configuration it
+  keeps only the key exchange order and the `WarnWeakCrypto` setting;
+  user names, host names, paths and commands are never shown.
+- **Your ssh configuration is evaluated as `ssh` would.** Reading it with
+  `ssh -G` runs any `Match exec` commands in it, as every `ssh` call does.
 
 ## Limitations
 
 - Linux only for now (macOS and Windows are planned).
-- The OpenSSH client is checked for what it *supports*, not yet for what your
-  configuration *uses* (planned next). The SSH server (`sshd`) is not checked.
+- Your configuration is checked for what applies to any host. Settings in
+  `Host` or `Match` blocks for specific servers are not checked.
+- With OpenSSH older than 8.8, your configuration is not checked (localpq
+  needs an option those versions do not have to prevent DNS lookups); only
+  what your `ssh` supports is rated.
+- The SSH server (`sshd`) is not checked.
 - Only the `ssh` found on your `PATH` is checked. SSH used through other
   programs is not.
 - Only the first key in a `.pub` file is checked. `authorized_keys` is not
@@ -181,8 +197,8 @@ quantum computer, and how localpq rates it.
 |---|---|---|---|
 | `mlkem768x25519-sha256` | key exchange | **Quantum-safe.** Hybrid of ML-KEM and X25519. ML-KEM is the recommended standard in the US (NIST) and the EU (ECCG). | OK |
 | `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` | key exchange | **Quantum-safe.** Hybrids of ML-KEM with the NIST curves P-256 or P-384, used for example on systems in FIPS mode such as Red Hat Enterprise Linux. | OK |
-| `sntrup761x25519-sha512` | key exchange | **Quantum-safe, but not a recommended standard.** Hybrid of sntrup761 and X25519. Protects sessions that use it (the default from OpenSSH 9.0; 8.9 prefers classical methods); not on the NIST or EU lists. Move to ML-KEM when you can. | WARN |
-| `curve25519-sha256`, `ecdh-sha2-…` | key exchange | **Safe today, not quantum-safe.** Recorded sessions could be decrypted once a large quantum computer exists. | ACTION if your `ssh` has nothing better |
+| `sntrup761x25519-sha512` | key exchange | **Quantum-safe, but not a recommended standard.** Hybrid of sntrup761 and X25519. Protects sessions that use it (offered first from OpenSSH 9.0; 8.9 offers classical methods first); not on the NIST or EU lists. Move to ML-KEM when you can. | WARN if offered first |
+| `curve25519-sha256`, `ecdh-sha2-…` | key exchange | **Safe today, not quantum-safe.** Recorded sessions could be decrypted once a large quantum computer exists. | ACTION if offered first |
 | `ssh-mldsa44-ed25519` | login key | **Quantum-safe.** Hybrid of ML-DSA and Ed25519. ML-DSA is recommended by NIST and the EU; some European agencies prefer larger ML-DSA sizes than the "44" OpenSSH uses. The best option OpenSSH offers today. | OK |
 | `ssh-ed25519` | login key | **Safe today, not quantum-safe.** Less urgent than key exchange (an attacker would need a quantum computer at the moment you log in), but plan the change now: your servers need upgrading too, and a breakthrough may not be announced. | WARN |
 | `ecdsa-sha2-…` | login key | **Safe today, not quantum-safe.** As Ed25519. | WARN |
@@ -235,7 +251,9 @@ exchange. All of OpenSSH's post-quantum options are hybrids.
 encrypts it. Protects what you send and receive. This is what harvest now,
 decrypt later attacks target, which makes it the most urgent part to make
 quantum-safe. You do not create anything for it; your `ssh` program and the
-server choose the method.
+server choose the method: the first one in your `ssh`'s list that the server
+also supports. The list comes from your OpenSSH version, and can be changed
+with `KexAlgorithms` in your ssh configuration.
 
 **Login key (SSH key)** — Your SSH key pair, used to prove who you are when
 you log in. The private key usually lives in `~/.ssh/id_<type>`, the public
@@ -294,6 +312,14 @@ post-quantum version needs support in the device.
 **Certificate** — An SSH key signed by a certificate authority, used in some
 organisations instead of plain keys. Files end in `-cert.pub`. Its status is
 that of the key inside it.
+
+**ssh configuration** — The files that set how your `ssh` behaves:
+`~/.ssh/config` for you, `/etc/ssh/ssh_config` for everyone, and files they
+include. `ssh -G` prints the settings they add up to.
+
+**`WarnWeakCrypto`** — An `ssh` setting (OpenSSH 10.1 and newer) that makes
+`ssh` warn when a connection does not use post-quantum key exchange. On by
+default; localpq warns if it is switched off.
 
 **SSH** — "Secure Shell", the standard way to log in to other computers and
 servers securely, also used by tools like git.
