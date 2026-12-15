@@ -6,64 +6,88 @@ already safe, what is safe today but not against a future quantum computer,
 and what to change, in order of urgency.
 
 It checks your **OpenSSH client** (`ssh`) and your **SSH keys**, on
-**Linux** and **macOS**. More checks will follow.
+**Linux** and **macOS**. It only reads and reports: it changes nothing,
+connects nowhere and never reads your private keys.
+
+## What to do
+
+1. [Install](#install) localpq, then run it:
+   ```
+   localpq
+   ```
+2. Look at the rating at the start of each line:
+   - **ACTION**: fix this now. Run `localpq --explain`: it says what the
+     problem is and gives the exact command or line to fix it.
+   - **WARN**: fine today, but not against a future quantum computer. Plan
+     the change; there is no rush.
+   - **INFO** and **OK**: nothing to do.
+3. After a fix, run `localpq` again to check it worked.
+
+## What you see
+
+```
+$ localpq
+localpq - post-quantum readiness check
+
+OpenSSH client
+    WARN    key exchange    OpenSSH 9.6p1     post-quantum, but not the ML-KEM standard
+    INFO    keys            OpenSSH 9.6p1     no post-quantum keys (needs OpenSSH 10.6+)
+
+SSH keys
+  /home/user/.ssh
+    WARN    id_ed25519.pub  ssh-ed25519       classical key, not quantum-safe
+    ACTION  old_rsa.pub     ssh-rsa 2048 bit  weak RSA key, replace
+
+Summary: ACTION 1, WARN 2, INFO 1, OK 0
+Run with --explain for what each finding means and how to fix it.
+```
+
+Each line shows the rating, what was checked (part of your `ssh` program,
+or a key file), the version or kind of key, and a short message. Here the
+old RSA key should be replaced now; the rest can wait for an update.
+
+### Typical results
+
+| Your setup | What localpq says | What to do |
+|---|---|---|
+| macOS as Apple ships it | ACTION for key exchange: post-quantum available, but a classical method is used first | Add the one line `localpq --explain` shows to `~/.ssh/config` |
+| Ubuntu 24.04, or another system with OpenSSH 9.x | WARN for key exchange: post-quantum, but an older method | Nothing urgent; a newer release of your system usually brings ML-KEM |
+| Linux with OpenSSH 10 or newer, default settings | OK for key exchange | Nothing |
+| An Ed25519, ECDSA or large RSA key | WARN: safe today, not quantum-safe | Keep using it; switch once your OpenSSH and your servers support post-quantum keys |
+| An RSA key under 3072 bits, or a DSA key | ACTION: weak or obsolete | Make a new key (`--explain` shows how) |
 
 ## Why this matters
 
-Most of today's public-key cryptography relies on math problems that a large
-enough *quantum computer* could solve. No such computer exists yet, but
-attackers can already record encrypted traffic now and decrypt it later
-("harvest now, decrypt later"). New, *post-quantum* algorithms are designed
-to resist quantum computers, and the software you use is starting to support
-them.
+A large enough *quantum computer* could break most of today's public-key
+cryptography. None exists yet, but attackers can record encrypted traffic
+now and decrypt it later ("harvest now, decrypt later"). New
+*post-quantum* algorithms resist quantum computers, and your software is
+starting to support them. Nobody knows when such a computer will exist;
+experts mostly expect one between about 2035 and 2040, possibly earlier.
+The estimated size of the machine needed keeps shrinking, and a
+breakthrough might not be made public. Recorded data is already at risk,
+so the safe choice is to start now.
 
-Security authorities advise starting the move now:
+## What it checks
 
-- **European Union.** The EU's list of agreed cryptographic mechanisms for
-  security certification (European Cybersecurity Certification Group, ECCG,
-  version 3.0, December 2026) recommends post-quantum algorithms, always
-  combined with a classical one ("hybrid"), and warns explicitly about
-  harvest now, decrypt later. It builds on guidance from, among others,
-  Germany's BSI and France's ANSSI.
-- **Finland.** The National Cyber Security Centre Finland (NCSC-FI, part of
-  Traficom) calls "harvest now, decrypt later" an acute threat and follows
-  the EU's coordinated roadmap. For algorithms it relies on the international
-  standards (ML-KEM, ML-DSA).
-- **United States.** In December 2026 the National Security Agency (NSA)
-  advised an immediate transition to post-quantum cryptography; major
-  technology companies publicly backed that advice.
-- **Your own country.** National cybersecurity agencies publish their own
-  recommendations; check yours as well.
+**Your `ssh` program.** Are the connections you make protected against
+being recorded now and decrypted later? This is the urgent part. localpq
+asks your `ssh` which methods it supports and which one your settings make
+it try first, because that is the one servers use. It does this without
+connecting anywhere (`ssh -V`, `ssh -Q kex`, `ssh -Q key`, `ssh -G`).
 
-Nobody knows when a large enough quantum computer will exist. Experts and
-agencies mostly expect one between about 2035 and 2040, with a real chance
-earlier, and the estimated size of the machine needed keeps shrinking. A
-breakthrough might not be made public. Recorded data is already at risk, so
-act now: localpq shows where to start.
+In detail, it rates:
 
-[SOURCES.md](SOURCES.md) lists the guidance behind localpq's ratings, with
-links, and explains what localpq does where authorities disagree.
-
-## What it does
-
-localpq checks two things.
-
-**Your OpenSSH client** (the `ssh` program you use). localpq asks the `ssh`
-found on your `PATH` for its version, the methods it supports and the
-settings your configuration gives it (`ssh -V`, `ssh -Q kex`, `ssh -Q key`,
-`ssh -G`). This does not connect anywhere. It rates:
-
-- **Key exchange**, which protects your sessions against being recorded now
-  and decrypted later. This is the most urgent part. What counts is the
-  method your `ssh` offers **first**: a server uses the first method in your
-  list that it also supports.
+- **Key exchange**, which protects your sessions. What counts is the method
+  your `ssh` offers **first**: a server uses the first method in your list
+  that it also supports.
   OK: ML-KEM first. WARN: the older post-quantum method sntrup761 first
   (protects your sessions, but is not the recommended standard).
   ACTION: a classical method first, even if post-quantum methods come later
   or are supported but switched off by your configuration (`--explain`
   shows the line to add), or no post-quantum key exchange at all.
-- **Keys**: whether your client can create post-quantum keys (OK), or not yet
-  (INFO, needs OpenSSH 10.6 or newer).
+- **Keys**: whether your `ssh` can create post-quantum keys (OK), or not
+  yet (INFO, needs OpenSSH 10.6 or newer).
 - **The post-quantum warning**: from OpenSSH 10.1, `ssh` warns when a
   connection does not use post-quantum key exchange, for example because the
   server does not support it. WARN if your configuration switches this
@@ -74,10 +98,10 @@ Linux distributions often add changes to older versions. If localpq cannot
 read your configuration (always the case before OpenSSH 8.8), it rates what
 your `ssh` supports and says the configuration was not checked (INFO).
 
-localpq checks only your own client, not the servers you connect to.
+localpq checks only your own `ssh`, not the servers you connect to.
 
-**Your SSH keys** in `~/.ssh` (and any other directory you name). Each key is
-rated:
+**Your SSH keys** in `~/.ssh` (and any other directory you name), the keys
+that prove who you are when you log in. Each key is rated:
 
 | Rating | Meaning | Example |
 |---|---|---|
@@ -89,6 +113,28 @@ rated:
 localpq only **reads** files and only **reports**. It never changes anything,
 never connects to the network, and never reads your private keys (see
 [Privacy](#privacy)).
+
+### What authorities advise
+
+Security authorities advise starting the move to post-quantum cryptography
+now:
+
+- **European Union:** the EU's list of agreed cryptographic mechanisms
+  (ECCG, version 3.0, December 2026) recommends post-quantum algorithms,
+  always combined with a classical one ("hybrid"), and warns explicitly
+  about harvest now, decrypt later. It builds on guidance from, among
+  others, Germany's BSI and France's ANSSI.
+- **Finland:** the National Cyber Security Centre Finland (NCSC-FI,
+  Traficom) calls harvest now, decrypt later an acute threat and follows
+  the EU's roadmap and the international standards (ML-KEM, ML-DSA).
+- **United States:** in December 2026 the NSA advised an immediate
+  transition to post-quantum cryptography; major technology companies
+  publicly backed that advice.
+- **Your own country:** check your national cybersecurity agency's advice
+  as well.
+
+[SOURCES.md](SOURCES.md) lists the guidance behind localpq's ratings, with
+links, and explains what localpq does where authorities disagree.
 
 ## Install
 
@@ -110,30 +156,6 @@ localpq --help
 ```
 
 `--ssh-dir` can be given several times. `~/.ssh` is always checked as well.
-
-### Example
-
-```
-$ localpq
-localpq - post-quantum readiness check
-
-OpenSSH client
-    WARN    key exchange    OpenSSH 9.6p1     post-quantum, but not the ML-KEM standard
-    INFO    keys            OpenSSH 9.6p1     no post-quantum keys (needs OpenSSH 10.6+)
-
-SSH keys
-  /home/user/.ssh
-    WARN    id_ed25519.pub  ssh-ed25519       classical key, not quantum-safe
-    ACTION  old_rsa.pub     ssh-rsa 2048 bit  weak RSA key, replace
-
-Summary: ACTION 1, WARN 2, INFO 1, OK 0
-Run with --explain for what each finding means and how to fix it.
-```
-
-Each line shows the rating, what was checked (part of the client, or a key
-file), the version or kind of key, and a short message.
-Run `localpq --explain` to get, below each line, what it means and the exact
-command to fix it.
 
 ### Updating OpenSSH
 
