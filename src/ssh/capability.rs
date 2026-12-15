@@ -20,6 +20,11 @@
 //! Without the order (`ssh -G` failed), the same rules apply to what is
 //! supported, and an Info finding says the configuration was not checked.
 //!
+//! Warn if the configuration switches off OpenSSH's warning about
+//! connections without post-quantum key exchange (`WarnWeakCrypto no`,
+//! OpenSSH 10.1+), also when key exchange is Ok: the warning is about
+//! servers that make a session classical whatever the client offers.
+//!
 //! Keys: Ok if `ssh-mldsa44-ed25519` is supported, otherwise Info (keys only
 //! protect the login itself, so this is less urgent than key exchange).
 //!
@@ -51,6 +56,8 @@ const KEX_SUBJECT: &str = "key exchange";
 const KEYS_SUBJECT: &str = "keys";
 const CLIENT_SUBJECT: &str = "ssh client";
 const CONFIGURATION_SUBJECT: &str = "configuration";
+/// Named like the setting, so it can be found in the configuration.
+const WARNING_SUBJECT: &str = "WarnWeakCrypto";
 
 // --- Explanations (shown with --explain; written for non-experts) ----------
 
@@ -94,6 +101,17 @@ the key exchange methods your client supports, not the order it
 offers them in. OpenSSH older than 8.8 cannot answer the way localpq
 asks (localpq passes an option they do not know, which prevents DNS
 lookups); an error in your ssh configuration also causes this.";
+
+const WARNING_OFF_EXPLANATION: &str = "\
+Your ssh configuration sets WarnWeakCrypto to no (or no-pq-kex).
+OpenSSH then no longer warns when a connection does not use
+post-quantum key exchange. That happens with servers that do not
+support it, even if your client offers it first: those sessions can
+be recorded now and decrypted later, and you are not told which
+servers they are. To turn the warning back on, remove the
+WarnWeakCrypto line from your ssh configuration (~/.ssh/config,
+/etc/ssh/ssh_config or files they include), or set:
+  WarnWeakCrypto yes";
 
 const KEX_NOT_LISTED_EXPLANATION: &str = "\
 'ssh -Q kex' gave no list of key exchange methods, so localpq could
@@ -145,7 +163,8 @@ pub fn parse_algorithm_list(output: &str) -> Vec<String> {
 /// Rate the client from its version (`ssh -V`), supported key exchange
 /// methods (`ssh -Q kex`), key types (`ssh -Q key`) and effective
 /// configuration (`ssh -G`, `None` if it could not be read). Returns the key
-/// exchange finding, then the keys finding, then an Info finding if the
+/// exchange finding, then the keys finding, then a Warn finding if the
+/// post-quantum warning is switched off, then an Info finding if the
 /// configuration gave no key exchange order.
 pub fn rate_client(
     version: &OpenSshVersion,
@@ -161,6 +180,16 @@ pub fn rate_client(
         rate_key_exchange(version, kex_methods, offered),
         rate_keys(version, key_types),
     ];
+    let warning_off = effective_config.and_then(|config| config.warn_weak_crypto) == Some(false);
+    if warning_off {
+        findings.push(rated_finding(
+            version,
+            Severity::Warn,
+            WARNING_SUBJECT,
+            "post-quantum warning switched off",
+            WARNING_OFF_EXPLANATION,
+        ));
+    }
     if offered.is_none() {
         findings.push(rated_finding(
             version,
@@ -505,6 +534,21 @@ mod tests {
         rate_client(&ubuntu_version(), &names(&CLASSICAL_KEX), key_types, None)[1].clone()
     }
 
+    /// All findings for a client offering ML-KEM first, with the
+    /// post-quantum warning set as given.
+    fn findings_with_warning(warn_weak_crypto: Option<bool>) -> Vec<Finding> {
+        let config = EffectiveConfig {
+            kex_algorithms: names(&[MLKEM, CLASSICAL_KEX[0]]),
+            warn_weak_crypto,
+        };
+        rate_client(
+            &ubuntu_version(),
+            &with(&CLASSICAL_KEX, &[MLKEM]),
+            &names(&CLASSICAL_KEYS),
+            Some(&config),
+        )
+    }
+
     /// The finding that says the configuration could not be checked.
     fn configuration_not_checked() -> Finding {
         rate_client(
@@ -542,6 +586,7 @@ mod tests {
         ]);
         findings.extend(key_cases.iter().map(|keys| keys_finding(keys)));
         findings.push(configuration_not_checked());
+        findings.push(findings_with_warning(Some(false))[2].clone());
         findings.push(client_not_found());
         findings.push(unrecognised_version());
         findings
@@ -878,6 +923,44 @@ mod tests {
             "{}",
             finding.message
         );
+    }
+
+    // --- Post-quantum warning (WarnWeakCrypto) ----------------------------
+
+    #[test]
+    fn warning_switched_off_is_warn_after_the_keys() {
+        let findings = findings_with_warning(Some(false));
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[2].subject, "WarnWeakCrypto");
+        assert_eq!(findings[2].severity, Severity::Warn);
+        assert_eq!(findings[2].message, "post-quantum warning switched off");
+    }
+
+    #[test]
+    fn warning_switched_off_is_reported_even_when_key_exchange_is_ok() {
+        // The warning is about servers: one without post-quantum support
+        // makes the session classical whatever the client offers.
+        let findings = findings_with_warning(Some(false));
+        assert_eq!(findings[0].severity, Severity::Ok);
+        let text = one_line(&findings[2].explanation);
+        assert!(text.contains("servers"), "{text}");
+    }
+
+    #[test]
+    fn warning_explanation_says_how_to_turn_it_back_on() {
+        let text = one_line(&findings_with_warning(Some(false))[2].explanation);
+        assert!(text.contains("WarnWeakCrypto yes"), "{text}");
+        assert!(text.contains("~/.ssh/config"), "{text}");
+    }
+
+    #[test]
+    fn warning_on_or_unknown_gives_no_finding() {
+        // Unknown: line missing (OpenSSH before 10.1) or a value localpq
+        // does not know.
+        for warn_weak_crypto in [Some(true), None] {
+            let findings = findings_with_warning(warn_weak_crypto);
+            assert_eq!(findings.len(), 2, "{warn_weak_crypto:?}");
+        }
     }
 
     // --- Keys -----------------------------------------------------------
