@@ -5,13 +5,25 @@
 //! the supported key types, one name per line. These lists, not the version
 //! number, decide the rating, because distributions backport changes.
 //!
-//! Key exchange:
-//! - Ok: ML-KEM hybrid (`mlkem768x25519-sha256`, or the NIST-curve variants
-//!   `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384` from RFC 10042,
-//!   which e.g. FIPS-mode systems offer).
-//! - Warn: only the sntrup761 hybrid. Post-quantum, but not the ML-KEM
-//!   standard that NIST and EU guidance recommend.
-//! - Action: no post-quantum key exchange.
+//! Key exchange is rated on what the client uses when the order it offers
+//! methods in is known (`ssh -G`, see `effective_config`): a server picks
+//! the first method in the client's list that it also supports, so the
+//! first method decides. The `-Q` list decides the advice.
+//! - Ok: an ML-KEM hybrid first (`mlkem768x25519-sha256`, or the NIST-curve
+//!   variants `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384` from
+//!   RFC 10042, which e.g. FIPS-mode systems offer).
+//! - Warn: sntrup761 first. Post-quantum, but not the ML-KEM standard that
+//!   NIST and EU guidance recommend.
+//! - Action: a classical method first, whether post-quantum comes later,
+//!   is left out by the configuration, or is not supported at all.
+//!
+//! Without the order (`ssh -G` failed), the same rules apply to what is
+//! supported, and an Info finding says the configuration was not checked.
+//!
+//! Warn if the configuration switches off OpenSSH's warning about
+//! connections without post-quantum key exchange (`WarnWeakCrypto no`,
+//! OpenSSH 10.1+), also when key exchange is Ok: the warning is about
+//! servers that make a session classical whatever the client offers.
 //!
 //! Keys: Ok if `ssh-mldsa44-ed25519` is supported, otherwise Info (keys only
 //! protect the login itself, so this is less urgent than key exchange).
@@ -21,6 +33,7 @@
 //! strings only.
 
 use crate::finding::{Finding, Severity};
+use crate::ssh::effective_config::EffectiveConfig;
 use crate::ssh::version::OpenSshVersion;
 
 /// ML-KEM hybrid key exchanges with the classical algorithm each combines
@@ -42,6 +55,9 @@ const MLDSA_KEY: &str = "ssh-mldsa44-ed25519";
 const KEX_SUBJECT: &str = "key exchange";
 const KEYS_SUBJECT: &str = "keys";
 const CLIENT_SUBJECT: &str = "ssh client";
+const CONFIGURATION_SUBJECT: &str = "configuration";
+/// Named like the setting, so it can be found in the configuration.
+const WARNING_SUBJECT: &str = "WarnWeakCrypto";
 
 // --- Explanations (shown with --explain; written for non-experts) ----------
 
@@ -72,6 +88,30 @@ and only add security fixes, so installing updates may not be
 enough: a newer release of your operating system usually brings a
 newer OpenSSH. Third-party packages or building from source are
 possible, but mean trusting another source for a security tool.";
+
+/// The part of the explanation for a classical method used first that says
+/// what that means.
+const CLASSICAL_USED_EXPLANATION: &str = "\
+Someone who records them today could decrypt them once a large
+enough quantum computer exists.";
+
+const CONFIGURATION_NOT_CHECKED_EXPLANATION: &str = "\
+'ssh -G' did not report the configuration, so localpq rated only
+the key exchange methods your client supports, not the order it
+offers them in. OpenSSH older than 8.8 cannot answer the way localpq
+asks (localpq passes an option they do not know, which prevents DNS
+lookups); an error in your ssh configuration also causes this.";
+
+const WARNING_OFF_EXPLANATION: &str = "\
+Your ssh configuration sets WarnWeakCrypto to no (or no-pq-kex).
+OpenSSH then no longer warns when a connection does not use
+post-quantum key exchange. That happens with servers that do not
+support it, even if your client offers it first: those sessions can
+be recorded now and decrypted later, and you are not told which
+servers they are. To turn the warning back on, remove the
+WarnWeakCrypto line from your ssh configuration (~/.ssh/config,
+/etc/ssh/ssh_config or files they include), or set:
+  WarnWeakCrypto yes";
 
 const KEX_NOT_LISTED_EXPLANATION: &str = "\
 'ssh -Q kex' gave no list of key exchange methods, so localpq could
@@ -120,18 +160,46 @@ pub fn parse_algorithm_list(output: &str) -> Vec<String> {
         .collect()
 }
 
-/// Rate the client from its version (`ssh -V`), key exchange methods
-/// (`ssh -Q kex`) and key types (`ssh -Q key`). Returns the key exchange
-/// finding, then the keys finding.
+/// Rate the client from its version (`ssh -V`), supported key exchange
+/// methods (`ssh -Q kex`), key types (`ssh -Q key`) and effective
+/// configuration (`ssh -G`, `None` if it could not be read). Returns the key
+/// exchange finding, then the keys finding, then a Warn finding if the
+/// post-quantum warning is switched off, then an Info finding if the
+/// configuration gave no key exchange order.
 pub fn rate_client(
     version: &OpenSshVersion,
     kex_methods: &[String],
     key_types: &[String],
+    effective_config: Option<&EffectiveConfig>,
 ) -> Vec<Finding> {
-    vec![
-        rate_key_exchange(version, kex_methods),
+    let offered = effective_config
+        .map(|config| config.kex_algorithms.as_slice())
+        .filter(|offered| !offered.is_empty());
+
+    let mut findings = vec![
+        rate_key_exchange(version, kex_methods, offered),
         rate_keys(version, key_types),
-    ]
+    ];
+    let warning_off = effective_config.and_then(|config| config.warn_weak_crypto) == Some(false);
+    if warning_off {
+        findings.push(rated_finding(
+            version,
+            Severity::Warn,
+            WARNING_SUBJECT,
+            "post-quantum warning switched off",
+            WARNING_OFF_EXPLANATION,
+        ));
+    }
+    if offered.is_none() {
+        findings.push(rated_finding(
+            version,
+            Severity::Info,
+            CONFIGURATION_SUBJECT,
+            "configuration could not be read, not checked",
+            CONFIGURATION_NOT_CHECKED_EXPLANATION,
+        ));
+    }
+    findings
 }
 
 /// No `ssh` on `PATH`.
@@ -151,43 +219,165 @@ pub fn unrecognised_version() -> Finding {
     )
 }
 
-fn rate_key_exchange(version: &OpenSshVersion, kex_methods: &[String]) -> Finding {
-    let (severity, message, explanation) = if kex_methods.is_empty() {
+/// Severity, message and explanation of a rating.
+type Rating = (Severity, &'static str, String);
+
+/// Rate key exchange: by the order offered (`offered`, from `ssh -G`) if
+/// known, otherwise by what is supported (`supported`, from `ssh -Q kex`).
+fn rate_key_exchange(
+    version: &OpenSshVersion,
+    supported: &[String],
+    offered: Option<&[String]>,
+) -> Finding {
+    let (severity, message, explanation) = if supported.is_empty() {
         (
             Severity::Info,
             "could not list key exchanges, not checked",
             KEX_NOT_LISTED_EXPLANATION.to_string(),
         )
-    } else if let Some((method, classical)) = MLKEM_KEX_METHODS
-        .iter()
-        .find(|(method, _)| contains(kex_methods, method))
-    {
-        (
-            Severity::Ok,
-            "post-quantum key exchange (ML-KEM)",
-            format!(
-                "Your ssh client supports {method}: the post-quantum\n\
-                 standard ML-KEM combined with the classical {classical}.\n\
-                 {MLKEM_EXPLANATION}"
-            ),
-        )
-    } else if SNTRUP_KEX_NAMES
-        .iter()
-        .any(|name| contains(kex_methods, name))
-    {
-        (
-            Severity::Warn,
-            "post-quantum, but not the ML-KEM standard",
-            format!("{SNTRUP_EXPLANATION}\n{UPGRADE_ADVICE}"),
-        )
     } else {
-        (
-            Severity::Action,
-            "no post-quantum key exchange",
-            format!("{NO_POST_QUANTUM_KEX_EXPLANATION}\n{UPGRADE_ADVICE}"),
-        )
+        match offered {
+            Some(offered) => rate_offered_key_exchange(supported, offered),
+            None => rate_supported_key_exchange(supported),
+        }
     };
     rated_finding(version, severity, KEX_SUBJECT, message, &explanation)
+}
+
+/// Rate by what is supported only.
+fn rate_supported_key_exchange(supported: &[String]) -> Rating {
+    if let Some((method, classical)) = MLKEM_KEX_METHODS
+        .iter()
+        .find(|(method, _)| contains(supported, method))
+    {
+        mlkem_rating("supports", method, classical)
+    } else if supported.iter().any(|name| is_sntrup(name)) {
+        sntrup_rating()
+    } else {
+        no_post_quantum_rating()
+    }
+}
+
+/// Rate by the first method offered; `supported` decides the advice.
+fn rate_offered_key_exchange(supported: &[String], offered: &[String]) -> Rating {
+    let first = offered[0].as_str();
+    if let Some((method, classical)) = MLKEM_KEX_METHODS
+        .iter()
+        .find(|(method, _)| *method == first)
+    {
+        return mlkem_rating("offers first", method, classical);
+    }
+    if is_sntrup(first) {
+        return sntrup_rating();
+    }
+
+    let Some(best) = best_post_quantum_method(supported) else {
+        return no_post_quantum_rating();
+    };
+    let fix = configuration_fix(best);
+    match offered.iter().find(|name| is_post_quantum(name)) {
+        Some(later) => (
+            Severity::Action,
+            "post-quantum available, classical used first",
+            format!(
+                "Your ssh client offers {} before the\n\
+                 post-quantum {later}. A server picks the first method in your\n\
+                 list that it also supports, and nearly every server supports\n\
+                 classical methods, so in practice your sessions are classical.\n\
+                 {CLASSICAL_USED_EXPLANATION}\n{fix}",
+                describe_classical(first)
+            ),
+        ),
+        None => (
+            Severity::Action,
+            "post-quantum turned off by configuration",
+            format!(
+                "Your ssh client supports the post-quantum {best}, but its\n\
+                 configuration offers only classical methods, so your\n\
+                 sessions are classical.\n\
+                 {CLASSICAL_USED_EXPLANATION}\n{fix}"
+            ),
+        ),
+    }
+}
+
+fn mlkem_rating(verb: &str, method: &str, classical: &str) -> Rating {
+    (
+        Severity::Ok,
+        "post-quantum key exchange (ML-KEM)",
+        format!(
+            "Your ssh client {verb} {method}: the post-quantum\n\
+             standard ML-KEM combined with the classical {classical}.\n\
+             {MLKEM_EXPLANATION}"
+        ),
+    )
+}
+
+fn sntrup_rating() -> Rating {
+    (
+        Severity::Warn,
+        "post-quantum, but not the ML-KEM standard",
+        format!("{SNTRUP_EXPLANATION}\n{UPGRADE_ADVICE}"),
+    )
+}
+
+fn no_post_quantum_rating() -> Rating {
+    (
+        Severity::Action,
+        "no post-quantum key exchange",
+        format!("{NO_POST_QUANTUM_KEX_EXPLANATION}\n{UPGRADE_ADVICE}"),
+    )
+}
+
+/// Longest method name shown; real names have at most 36 characters.
+const MAX_SHOWN_NAME_LENGTH: usize = 64;
+
+/// "the classical <name>" if `name` (from `ssh -G` output) looks like an
+/// algorithm name, otherwise "a classical method". A real ssh prints only
+/// names it knows, but a wrapper or fake ssh could print anything, and
+/// ssh output is never echoed blindly.
+fn describe_classical(name: &str) -> String {
+    let plain = name.len() <= MAX_SHOWN_NAME_LENGTH
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-@.".contains(character));
+    if plain {
+        format!("the classical {name}")
+    } else {
+        String::from("a classical method")
+    }
+}
+
+/// How to offer `method` first, for when the configuration puts a
+/// classical method first.
+fn configuration_fix(method: &str) -> String {
+    format!(
+        "The order comes from your ssh configuration (~/.ssh/config,\n\
+         /etc/ssh/ssh_config or files they include) or from the defaults\n\
+         of this OpenSSH version. To offer {method} first, add this\n\
+         line to ~/.ssh/config before any Host or Match line, replacing\n\
+         any KexAlgorithms line already there:\n  \
+         KexAlgorithms ^{method}"
+    )
+}
+
+/// The post-quantum method to recommend: an ML-KEM hybrid if supported
+/// (in `MLKEM_KEX_METHODS` order), else sntrup761 under a name this client
+/// knows.
+fn best_post_quantum_method(supported: &[String]) -> Option<&'static str> {
+    MLKEM_KEX_METHODS
+        .iter()
+        .map(|(method, _)| *method)
+        .chain(SNTRUP_KEX_NAMES)
+        .find(|method| contains(supported, method))
+}
+
+fn is_sntrup(name: &str) -> bool {
+    SNTRUP_KEX_NAMES.contains(&name)
+}
+
+fn is_post_quantum(name: &str) -> bool {
+    is_sntrup(name) || MLKEM_KEX_METHODS.iter().any(|(method, _)| *method == name)
 }
 
 fn rate_keys(version: &OpenSshVersion, key_types: &[String]) -> Finding {
@@ -253,6 +443,7 @@ fn client_finding(message: &str, explanation: &str) -> Finding {
 mod tests {
     use super::{client_not_found, parse_algorithm_list, rate_client, unrecognised_version};
     use crate::finding::{Finding, Severity};
+    use crate::ssh::effective_config::EffectiveConfig;
     use crate::ssh::version::OpenSshVersion;
 
     // --- Algorithm lists --------------------------------------------------
@@ -334,12 +525,59 @@ mod tests {
         list
     }
 
+    /// `ssh -G` output with this key exchange order and the warning on.
+    fn offering(kex_order: &[&str]) -> EffectiveConfig {
+        EffectiveConfig {
+            kex_algorithms: names(kex_order),
+            warn_weak_crypto: Some(true),
+        }
+    }
+
+    /// Key exchange rated from `ssh -Q kex` alone (configuration unknown).
     fn kex_finding(kex: &[String]) -> Finding {
-        rate_client(&ubuntu_version(), kex, &names(&CLASSICAL_KEYS))[0].clone()
+        rate_client(&ubuntu_version(), kex, &names(&CLASSICAL_KEYS), None)[0].clone()
+    }
+
+    /// Key exchange rated from what is supported (`-Q`) and the order the
+    /// configuration offers (`-G`).
+    fn used_kex_finding(supported: &[String], offered: &[&str]) -> Finding {
+        rate_client(
+            &ubuntu_version(),
+            supported,
+            &names(&CLASSICAL_KEYS),
+            Some(&offering(offered)),
+        )[0]
+        .clone()
     }
 
     fn keys_finding(key_types: &[String]) -> Finding {
-        rate_client(&ubuntu_version(), &names(&CLASSICAL_KEX), key_types)[1].clone()
+        rate_client(&ubuntu_version(), &names(&CLASSICAL_KEX), key_types, None)[1].clone()
+    }
+
+    /// All findings for a client offering ML-KEM first, with the
+    /// post-quantum warning set as given.
+    fn findings_with_warning(warn_weak_crypto: Option<bool>) -> Vec<Finding> {
+        let config = EffectiveConfig {
+            kex_algorithms: names(&[MLKEM, CLASSICAL_KEX[0]]),
+            warn_weak_crypto,
+        };
+        rate_client(
+            &ubuntu_version(),
+            &with(&CLASSICAL_KEX, &[MLKEM]),
+            &names(&CLASSICAL_KEYS),
+            Some(&config),
+        )
+    }
+
+    /// The finding that says the configuration could not be checked.
+    fn configuration_not_checked() -> Finding {
+        rate_client(
+            &ubuntu_version(),
+            &names(&CLASSICAL_KEX),
+            &names(&CLASSICAL_KEYS),
+            None,
+        )[2]
+        .clone()
     }
 
     /// One finding for every case this module can produce.
@@ -358,7 +596,17 @@ mod tests {
             Vec::new(),
         ];
         let mut findings: Vec<Finding> = kex_cases.iter().map(|kex| kex_finding(kex)).collect();
+        let all_supported = with(&CLASSICAL_KEX, &[MLKEM, SNTRUP_OPENSSH_NAME]);
+        findings.extend([
+            used_kex_finding(&all_supported, &[MLKEM, CLASSICAL_KEX[0]]),
+            used_kex_finding(&all_supported, &[SNTRUP_OPENSSH_NAME, CLASSICAL_KEX[0]]),
+            used_kex_finding(&all_supported, &[CLASSICAL_KEX[0], MLKEM]),
+            used_kex_finding(&all_supported, &CLASSICAL_KEX),
+            used_kex_finding(&names(&CLASSICAL_KEX), &CLASSICAL_KEX),
+        ]);
         findings.extend(key_cases.iter().map(|keys| keys_finding(keys)));
+        findings.push(configuration_not_checked());
+        findings.push(findings_with_warning(Some(false))[2].clone());
         findings.push(client_not_found());
         findings.push(unrecognised_version());
         findings
@@ -372,10 +620,51 @@ mod tests {
             &ubuntu_version(),
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
+            Some(&offering(&CLASSICAL_KEX)),
         );
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].subject, "key exchange");
         assert_eq!(findings[1].subject, "keys");
+    }
+
+    #[test]
+    fn without_configuration_an_info_line_follows_the_keys() {
+        let findings = rate_client(
+            &ubuntu_version(),
+            &names(&CLASSICAL_KEX),
+            &names(&CLASSICAL_KEYS),
+            None,
+        );
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].subject, "key exchange");
+        assert_eq!(findings[1].subject, "keys");
+        assert_eq!(findings[2].subject, "configuration");
+        assert_eq!(findings[2].severity, Severity::Info);
+        assert!(
+            findings[2].message.contains("not checked"),
+            "{}",
+            findings[2].message
+        );
+    }
+
+    #[test]
+    fn configuration_not_checked_explains_older_clients() {
+        let explanation = configuration_not_checked().explanation;
+        assert!(explanation.contains("ssh -G"), "{explanation}");
+        assert!(explanation.contains("8.8"), "{explanation}");
+    }
+
+    #[test]
+    fn empty_offered_list_counts_as_configuration_not_checked() {
+        let findings = rate_client(
+            &ubuntu_version(),
+            &with(&CLASSICAL_KEX, &[MLKEM]),
+            &names(&CLASSICAL_KEYS),
+            Some(&offering(&[])),
+        );
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].severity, Severity::Ok);
+        assert_eq!(findings[2].subject, "configuration");
     }
 
     #[test]
@@ -384,6 +673,7 @@ mod tests {
             &ubuntu_version(),
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
+            None,
         ) {
             assert_eq!(finding.detail, "OpenSSH 9.6p1");
         }
@@ -534,6 +824,197 @@ mod tests {
         );
     }
 
+    // --- Key exchange in use (order from ssh -G) -------------------------
+
+    fn one_line(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn mlkem_offered_first_is_ok() {
+        for name in [MLKEM, MLKEM_NISTP256, MLKEM_NISTP384] {
+            let supported = with(&CLASSICAL_KEX, &[name]);
+            let finding = used_kex_finding(&supported, &[name, CLASSICAL_KEX[0]]);
+            assert_eq!(finding.severity, Severity::Ok, "{name}");
+            assert!(
+                finding.explanation.contains(name),
+                "{}",
+                finding.explanation
+            );
+        }
+    }
+
+    #[test]
+    fn sntrup_offered_first_is_warn() {
+        let supported = with(&CLASSICAL_KEX, &[SNTRUP_OPENSSH_NAME]);
+        let finding = used_kex_finding(&supported, &[SNTRUP_OPENSSH_NAME, CLASSICAL_KEX[0]]);
+        assert_eq!(finding.severity, Severity::Warn);
+    }
+
+    #[test]
+    fn order_decides_not_support() {
+        // ML-KEM is supported and offered, but after a classical method: a
+        // server that has both picks the classical one.
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        let finding = used_kex_finding(&supported, &[CLASSICAL_KEX[0], MLKEM]);
+        assert_eq!(finding.severity, Severity::Action);
+        assert_eq!(
+            finding.message,
+            "post-quantum available, classical used first"
+        );
+        let text = one_line(&finding.explanation);
+        assert!(text.contains(CLASSICAL_KEX[0]), "{text}");
+        assert!(text.contains(MLKEM), "{text}");
+    }
+
+    #[test]
+    fn classical_name_with_plain_characters_is_shown() {
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        let first = "curve25519-sha256@libssh.org";
+        let finding = used_kex_finding(&supported, &[first, MLKEM]);
+        assert!(
+            one_line(&finding.explanation).contains(first),
+            "{}",
+            finding.explanation
+        );
+    }
+
+    #[test]
+    fn unusual_first_name_is_not_echoed() {
+        // A real ssh only prints names it knows, but a wrapper or fake ssh
+        // could print anything: control characters, spaces, long text.
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        let long_name = "a".repeat(65);
+        for first in [
+            "curve25519\u{1b}[2J",
+            "private host",
+            "private/path",
+            long_name.as_str(),
+        ] {
+            let finding = used_kex_finding(&supported, &[first, MLKEM]);
+            assert_eq!(finding.severity, Severity::Action, "{first:?}");
+            let text = one_line(&finding.explanation);
+            assert!(!finding.explanation.contains(first), "{first:?}: {text}");
+            assert!(text.contains("a classical method"), "{first:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn post_quantum_left_out_by_configuration_is_action() {
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        let finding = used_kex_finding(&supported, &CLASSICAL_KEX);
+        assert_eq!(finding.severity, Severity::Action);
+        assert_eq!(finding.message, "post-quantum turned off by configuration");
+    }
+
+    #[test]
+    fn configuration_fix_puts_the_best_supported_method_first() {
+        // ML-KEM is preferred over sntrup761 when both are supported; with
+        // only sntrup761, its name as this client knows it is used.
+        let cases = [
+            (
+                with(&CLASSICAL_KEX, &[SNTRUP_OPENSSH_NAME, MLKEM]),
+                vec![CLASSICAL_KEX[0], SNTRUP_OPENSSH_NAME, MLKEM],
+                MLKEM,
+            ),
+            (
+                with(&CLASSICAL_KEX, &[SNTRUP_OPENSSH_NAME]),
+                vec![CLASSICAL_KEX[0], SNTRUP_OPENSSH_NAME],
+                SNTRUP_OPENSSH_NAME,
+            ),
+            (
+                with(&CLASSICAL_KEX, &[MLKEM_NISTP256]),
+                CLASSICAL_KEX.to_vec(),
+                MLKEM_NISTP256,
+            ),
+        ];
+        for (supported, offered, best) in cases {
+            let text = one_line(&used_kex_finding(&supported, &offered).explanation);
+            assert!(text.contains(&format!("KexAlgorithms ^{best}")), "{text}");
+        }
+    }
+
+    #[test]
+    fn configuration_fix_says_where_the_line_goes() {
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        for offered in [vec![CLASSICAL_KEX[0], MLKEM], CLASSICAL_KEX.to_vec()] {
+            let text = one_line(&used_kex_finding(&supported, &offered).explanation);
+            for wanted in [
+                "~/.ssh/config",
+                "replacing",
+                "before any Host or Match line",
+            ] {
+                assert!(text.contains(wanted), "{wanted}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_post_quantum_support_with_configuration_advises_an_update() {
+        let finding = used_kex_finding(&names(&CLASSICAL_KEX), &CLASSICAL_KEX);
+        assert_eq!(finding.severity, Severity::Action);
+        assert_eq!(finding.message, "no post-quantum key exchange");
+        assert!(
+            finding.explanation.contains("operating system"),
+            "{}",
+            finding.explanation
+        );
+        assert!(
+            !finding.explanation.contains("KexAlgorithms ^"),
+            "{}",
+            finding.explanation
+        );
+    }
+
+    #[test]
+    fn empty_supported_list_is_not_checked_even_with_configuration() {
+        let finding = used_kex_finding(&[], &[MLKEM]);
+        assert_eq!(finding.severity, Severity::Info);
+        assert!(
+            finding.message.contains("not checked"),
+            "{}",
+            finding.message
+        );
+    }
+
+    // --- Post-quantum warning (WarnWeakCrypto) ----------------------------
+
+    #[test]
+    fn warning_switched_off_is_warn_after_the_keys() {
+        let findings = findings_with_warning(Some(false));
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[2].subject, "WarnWeakCrypto");
+        assert_eq!(findings[2].severity, Severity::Warn);
+        assert_eq!(findings[2].message, "post-quantum warning switched off");
+    }
+
+    #[test]
+    fn warning_switched_off_is_reported_even_when_key_exchange_is_ok() {
+        // The warning is about servers: one without post-quantum support
+        // makes the session classical whatever the client offers.
+        let findings = findings_with_warning(Some(false));
+        assert_eq!(findings[0].severity, Severity::Ok);
+        let text = one_line(&findings[2].explanation);
+        assert!(text.contains("servers"), "{text}");
+    }
+
+    #[test]
+    fn warning_explanation_says_how_to_turn_it_back_on() {
+        let text = one_line(&findings_with_warning(Some(false))[2].explanation);
+        assert!(text.contains("WarnWeakCrypto yes"), "{text}");
+        assert!(text.contains("~/.ssh/config"), "{text}");
+    }
+
+    #[test]
+    fn warning_on_or_unknown_gives_no_finding() {
+        // Unknown: line missing (OpenSSH before 10.1) or a value localpq
+        // does not know.
+        for warn_weak_crypto in [Some(true), None] {
+            let findings = findings_with_warning(warn_weak_crypto);
+            assert_eq!(findings.len(), 2, "{warn_weak_crypto:?}");
+        }
+    }
+
     // --- Keys -----------------------------------------------------------
 
     #[test]
@@ -662,6 +1143,7 @@ mod tests {
             &ubuntu_version(),
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
+            None,
         ) {
             assert!(
                 finding

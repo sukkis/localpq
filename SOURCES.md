@@ -28,9 +28,10 @@ read.
 
 | Situation | localpq | Basis |
 |---|---|---|
-| `ssh` supports an ML-KEM hybrid (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`) | OK | ML-KEM is recommended by all authorities below; the names are standardised in RFC 10042 |
-| `ssh` supports only `sntrup761x25519-sha512` | WARN | Post-quantum, with no known weakness, and specified in RFC 9941. But no authority below recommends it; NIST did not standardise it |
-| `ssh` supports no post-quantum key exchange | ACTION | Unanimous: harvest now, decrypt later is a risk today |
+| `ssh` offers an ML-KEM hybrid first (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`) | OK | ML-KEM is recommended by all authorities below; the names are standardised in RFC 10042 |
+| `ssh` offers `sntrup761x25519-sha512` first | WARN | Post-quantum, with no known weakness, and specified in RFC 9941. But no authority below recommends it; NIST did not standardise it |
+| `ssh` offers a classical method first, or supports no post-quantum key exchange | ACTION | Unanimous: harvest now, decrypt later is a risk today. "First" because SSH uses the first method in the client's list that the server also supports (RFC 4253), so a post-quantum method later in the list is in practice not used |
+| `WarnWeakCrypto` switched off | WARN | OpenSSH added this warning (10.1) because of harvest now, decrypt later; switching it off hides servers without post-quantum key exchange |
 | `ssh-mldsa44-ed25519` key | OK, with a note | ML-DSA is standardised (FIPS 204); see the note on sizes below |
 | Classical login keys (Ed25519, ECDSA, RSA ≥ 3072) | WARN | Not quantum-safe, but no retroactive risk; deadlines are 2030–2035; post-quantum keys are not yet accepted by many servers |
 | RSA under 3072 bits, DSA | ACTION | 3072 bits is the minimum in BSI, ANSSI and NSA guidance; DSA is removed from OpenSSH |
@@ -152,11 +153,16 @@ edition (December 2024); NCSC-NL news (December 2026).
   `mlkem1024nistp384-sha384`). <https://www.rfc-editor.org/rfc/rfc10042>
 - **RFC 9941** (April 2026): `sntrup761x25519-sha512`.
   <https://www.rfc-editor.org/rfc/rfc9941>
+- **RFC 4253** (January 2006), section 7.1: the key exchange method is the
+  first one in the client's list that the server also supports.
+  <https://www.rfc-editor.org/rfc/rfc4253#section-7.1>
 - **draft-ietf-sshm-composite-sigs** (work in progress): post-quantum
   signatures for SSH, including `ssh-mldsa44-ed25519`.
   <https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/>
 - **OpenSSH release notes:** ML-KEM from 9.9 and default from 10.0;
-  experimental ML-DSA keys in 10.4 and 10.5, the final format from 10.6.
+  warning on connections without post-quantum key exchange
+  (`WarnWeakCrypto`) from 10.1; experimental ML-DSA keys in 10.4 and 10.5,
+  the final format from 10.6.
   <https://www.openssh.com/releasenotes.html>, and the post-quantum overview
   <https://www.openssh.com/pq.html>
 

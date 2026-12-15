@@ -111,6 +111,24 @@ fn fake_ssh_script(version: &str, kex: &str, keys: &str) -> String {
     )
 }
 
+const MODERN_VERSION: &str = "OpenSSH_10.6p1, OpenSSL 3.5.1 1 Jul 2025";
+
+/// A fake `ssh` like `fake_ssh_script` that also answers `ssh -G` with
+/// `config` (the effective configuration). Without it, `-G` fails, as on a
+/// client older than OpenSSH 8.8.
+fn fake_ssh_with_config(kex: &str, keys: &str, config: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = -G ]; then printf '{config}'; exit 0; fi\n\
+         case \"$1 $2\" in\n\
+         \"-V \") printf '%s\\n' '{MODERN_VERSION}' >&2 ;;\n\
+         \"-Q kex\") printf '{kex}' ;;\n\
+         \"-Q key\") printf '{keys}' ;;\n\
+         *) exit 1 ;;\n\
+         esac\n"
+    )
+}
+
 /// Put `script` as `ssh` into `<home>/bin` and run localpq.
 fn run_with_fake_ssh(home: &Path, script: &str, args: &[&str]) -> Output {
     use std::os::unix::fs::PermissionsExt;
@@ -428,4 +446,94 @@ fn explain_names_the_full_client_version() {
         text.contains("Checked: OpenSSH 9.6p1 Ubuntu-3ubuntu13.20"),
         "{text}"
     );
+}
+
+// --- Effective configuration (ssh -G) -----------------------------------------
+
+/// `ssh -G` output offering a classical method before ML-KEM, with private
+/// values in other lines.
+const CLASSICAL_FIRST_CONFIG: &str = "\
+user private-user\\n\
+hostname localpq.invalid\\n\
+identityfile ~/.ssh/private-identity\\n\
+proxycommand ssh -W %%h:%%p private-jump.example.com\\n\
+kexalgorithms curve25519-sha256,mlkem768x25519-sha256\\n\
+warnweakcrypto yes\\n";
+
+const MLKEM_FIRST_WARNING_OFF_CONFIG: &str = "\
+kexalgorithms mlkem768x25519-sha256,curve25519-sha256\\n\
+warnweakcrypto no\\n";
+
+#[test]
+fn classical_method_offered_first_exits_one() {
+    let home = TestDir::new("config-classical-first");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_with_config(MLKEM_KEX, MLDSA_KEYS, CLASSICAL_FIRST_CONFIG);
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("ACTION  key exchange"), "{text}");
+    assert!(text.contains("classical used first"), "{text}");
+    assert!(!text.contains("configuration"), "{text}");
+}
+
+#[test]
+fn explain_gives_the_kex_algorithms_fix() {
+    let home = TestDir::new("config-fix");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_with_config(MLKEM_KEX, MLDSA_KEYS, CLASSICAL_FIRST_CONFIG);
+
+    let output = run_with_fake_ssh(home.path(), &script, &["--explain"]);
+    let text = stdout(&output);
+
+    assert!(
+        text.contains("KexAlgorithms ^mlkem768x25519-sha256"),
+        "{text}"
+    );
+}
+
+#[test]
+fn private_configuration_values_are_never_printed() {
+    let home = TestDir::new("config-privacy");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_with_config(MLKEM_KEX, MLDSA_KEYS, CLASSICAL_FIRST_CONFIG);
+
+    for args in [&[][..], &["--explain"][..]] {
+        let output = run_with_fake_ssh(home.path(), &script, args);
+        let text = stdout(&output);
+        for private in ["private-user", "private-identity", "private-jump"] {
+            assert!(!text.contains(private), "{private}: {text}");
+        }
+    }
+}
+
+#[test]
+fn warning_switched_off_is_warn_and_exits_zero() {
+    let home = TestDir::new("config-warning-off");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_with_config(MLKEM_KEX, MLDSA_KEYS, MLKEM_FIRST_WARNING_OFF_CONFIG);
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("OK      key exchange"), "{text}");
+    assert!(text.contains("WARN    WarnWeakCrypto"), "{text}");
+}
+
+#[test]
+fn configuration_not_checked_is_info_and_exits_zero() {
+    // The plain fake answers no -G, as a client older than OpenSSH 8.8.
+    let home = TestDir::new("config-not-checked");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(MODERN_VERSION, MLKEM_KEX, MLDSA_KEYS);
+
+    let output = run_with_fake_ssh(home.path(), &script, &[]);
+    let text = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("OK      key exchange"), "{text}");
+    assert!(text.contains("INFO    configuration"), "{text}");
 }
