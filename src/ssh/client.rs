@@ -1,7 +1,8 @@
 //! Running the local OpenSSH client to find out what it supports.
 //!
-//! Runs `<program> -V`, `<program> -Q kex` and `<program> -Q key`. None of
-//! these connect anywhere or read keys. The program's stdin is empty
+//! Runs `<program> -V`, `<program> -Q kex`, `<program> -Q key` and
+//! `<program> -G` (see `CONFIG_ARGS`). None of these connect anywhere or read
+//! keys. The program's stdin is empty
 //! (`/dev/null`), so it cannot wait for input, and each run is killed after
 //! `CHILD_TIMEOUT`.
 //!
@@ -10,6 +11,9 @@
 //!   recognised OpenSSH version: Info "unrecognised", no further queries.
 //! - A `-Q` query fails (cannot run, exits with an error, times out): its
 //!   list is empty, which the rating reports as "not checked".
+//! - `-G` fails the same way: no configuration, which the rating reports as
+//!   "configuration not checked". Clients older than OpenSSH 8.8 always fail
+//!   here, as they do not know `CanonicalizePermittedCNAMEs=none`.
 //!
 //! The version is read from stderr, where `ssh -V` prints it; query results
 //! from stdout. Rating lives in `capability`; this module only runs things.
@@ -18,6 +22,7 @@ use crate::finding::Finding;
 use crate::ssh::capability::{
     client_not_found, parse_algorithm_list, rate_client, unrecognised_version,
 };
+use crate::ssh::effective_config::{EffectiveConfig, parse_effective_config};
 use crate::ssh::version::parse_version;
 use std::ffi::OsStr;
 use std::io::{self, Read};
@@ -30,6 +35,21 @@ use std::time::{Duration, Instant};
 /// `ssh -V` and `-Q` answer at once; this guards against a broken or fake
 /// `ssh`.
 pub(crate) const CHILD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Arguments for `ssh -G`: print the effective configuration for a host,
+/// without connecting. `localpq.invalid` is a reserved name (RFC 2606) that
+/// no `Host` block is likely to match, so the result is what applies to any
+/// host. The two options stop `-G` from looking up host names in DNS, which
+/// a configuration with hostname canonicalisation would otherwise do; they
+/// override the configuration files.
+const CONFIG_ARGS: [&str; 6] = [
+    "-G",
+    "-o",
+    "CanonicalizeHostname=no",
+    "-o",
+    "CanonicalizePermittedCNAMEs=none",
+    "localpq.invalid",
+];
 
 /// How often to check whether the program has exited.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -49,8 +69,23 @@ pub fn check_client(program: &OsStr) -> Vec<Finding> {
 
     let kex_methods = query(program, "kex");
     let key_types = query(program, "key");
-    // The effective configuration (`ssh -G`) is not queried yet.
-    rate_client(&version, &kex_methods, &key_types, None)
+    let effective_config = query_effective_config(program);
+    rate_client(
+        &version,
+        &kex_methods,
+        &key_types,
+        effective_config.as_ref(),
+    )
+}
+
+/// The effective configuration from `ssh -G`, or `None` if it fails.
+fn query_effective_config(program: &OsStr) -> Option<EffectiveConfig> {
+    match run(program, &CONFIG_ARGS, CHILD_TIMEOUT) {
+        Ok(output) if output.status.success() => Some(parse_effective_config(
+            &String::from_utf8_lossy(&output.stdout),
+        )),
+        _ => None,
+    }
 }
 
 /// The names `<program> -Q <what>` lists, or an empty list if it fails.
@@ -186,6 +221,93 @@ mod tests {
 
     fn severities(findings: &[Finding]) -> Vec<Severity> {
         findings.iter().map(|finding| finding.severity).collect()
+    }
+
+    // --- Effective configuration (ssh -G) ---------------------------------
+
+    /// The exact arguments localpq must pass: the two options that prevent
+    /// DNS lookups, and the reserved host name.
+    const CONFIG_ARGS: &str =
+        "-G -o CanonicalizeHostname=no -o CanonicalizePermittedCNAMEs=none localpq.invalid";
+
+    /// A fake `ssh` like `fake_ssh_script` that also answers `ssh -G`, but
+    /// only when called with exactly `CONFIG_ARGS`; it then prints `config`
+    /// and exits with `config_status`.
+    fn fake_ssh_with_config(kex: &str, config: &str, config_status: u8) -> String {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$*\" = '{CONFIG_ARGS}' ]; then printf '{config}'; exit {config_status}; fi\n\
+             case \"$1 $2\" in\n\
+             \"-V \") printf '%s\\n' '{UBUNTU_VERSION}' >&2 ;;\n\
+             \"-Q kex\") printf '{kex}' ;;\n\
+             \"-Q key\") printf 'ssh-ed25519\\n' ;;\n\
+             *) exit 1 ;;\n\
+             esac\n"
+        )
+    }
+
+    const SUPPORTS_MLKEM: &str = "curve25519-sha256\\nmlkem768x25519-sha256\\n";
+
+    #[test]
+    fn configuration_order_is_used_with_the_exact_arguments() {
+        // Supported, but the configuration offers a classical method first.
+        let dir = TestDir::new("client-config-order");
+        let script = fake_ssh_with_config(
+            SUPPORTS_MLKEM,
+            "user someone\\nkexalgorithms curve25519-sha256,mlkem768x25519-sha256\\n",
+            0,
+        );
+
+        let findings = check(&dir, &script);
+
+        // Key exchange, keys; no "configuration not checked" line.
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Action, Severity::Info]
+        );
+        assert_eq!(
+            findings[0].message,
+            "post-quantum available, classical used first"
+        );
+    }
+
+    #[test]
+    fn warning_setting_from_the_configuration_is_rated() {
+        let dir = TestDir::new("client-config-warning");
+        let script = fake_ssh_with_config(
+            SUPPORTS_MLKEM,
+            "kexalgorithms mlkem768x25519-sha256,curve25519-sha256\\nwarnweakcrypto no\\n",
+            0,
+        );
+
+        let findings = check(&dir, &script);
+
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Ok, Severity::Info, Severity::Warn]
+        );
+        assert_eq!(findings[2].subject, "WarnWeakCrypto");
+    }
+
+    #[test]
+    fn configuration_output_is_ignored_when_it_exits_with_an_error() {
+        // E.g. a client older than 8.8 rejecting an option, or a config
+        // error: whatever it printed does not count.
+        let dir = TestDir::new("client-config-error");
+        let script = fake_ssh_with_config(
+            SUPPORTS_MLKEM,
+            "kexalgorithms curve25519-sha256\\nwarnweakcrypto no\\n",
+            255,
+        );
+
+        let findings = check(&dir, &script);
+
+        // Rated from -Q (ML-KEM supported: Ok), plus "not checked".
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Ok, Severity::Info, Severity::Info]
+        );
+        assert_eq!(findings[2].subject, "configuration");
     }
 
     #[test]
