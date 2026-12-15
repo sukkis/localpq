@@ -5,8 +5,8 @@
 //! pointed at a directory that holds either nothing or a fake `ssh` script,
 //! so they never run the real `ssh` either.
 //!
-//! Unix only: the fake `ssh` is a `/bin/sh` script and the `HOME` handling
-//! is the Unix one. Revisit when other platforms are supported.
+//! Unix only (Linux and macOS): the fake `ssh` is a `/bin/sh` script and the
+//! `HOME` handling is the Unix one. Revisit for Windows.
 //!
 //! The exact output layout is not tested here (that belongs to the report
 //! module); these tests check exit codes and that the right things appear.
@@ -452,6 +452,30 @@ fn explain_names_the_full_client_version() {
 
 /// `ssh -G` output offering a classical method before ML-KEM, with private
 /// values in other lines.
+/// Shown on macOS builds only: proves the build's platform reaches the
+/// output (platform::CURRENT_OS passed through to the ratings).
+const WHICH_SSH_NOTE: &str = "macOS's own tools and some apps use Apple's /usr/bin/ssh";
+
+#[test]
+fn explain_notes_apples_ssh_on_macos_builds_only() {
+    let home = TestDir::new("client-which-ssh");
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let script = fake_ssh_script(UBUNTU_VERSION, SNTRUP_KEX, CLASSICAL_KEYS);
+
+    let output = run_with_fake_ssh(home.path(), &script, &["--explain"]);
+    // The note's line break falls between words; compare with one space.
+    let text = stdout(&output)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    assert_eq!(
+        text.contains(WHICH_SSH_NOTE),
+        cfg!(target_os = "macos"),
+        "{text}"
+    );
+}
+
 const CLASSICAL_FIRST_CONFIG: &str = "\
 user private-user\\n\
 hostname localpq.invalid\\n\

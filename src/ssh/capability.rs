@@ -33,6 +33,7 @@
 //! strings only.
 
 use crate::finding::{Finding, Severity};
+use crate::platform::Os;
 use crate::ssh::effective_config::EffectiveConfig;
 use crate::ssh::version::OpenSshVersion;
 
@@ -82,12 +83,40 @@ records your SSH sessions today could decrypt them once a large
 enough quantum computer exists. Update OpenSSH: version 9.9 or
 newer supports ML-KEM, and since 10.0 it is the default.";
 
-const UPGRADE_ADVICE: &str = "\
+const LINUX_UPGRADE_ADVICE: &str = "\
 Distributions usually keep one OpenSSH version for a whole release
 and only add security fixes, so installing updates may not be
 enough: a newer release of your operating system usually brings a
 newer OpenSSH. Third-party packages or building from source are
 possible, but mean trusting another source for a security tool.";
+
+const MACOS_UPGRADE_ADVICE: &str = "\
+Apple's ssh is updated with macOS: install macOS updates (System
+Settings > General > Software Update). Homebrew's openssh is an
+alternative: often newer, but another source to trust for a security
+tool, and only programs that use it benefit, not macOS's own tools.";
+
+/// The method Apple's `/etc/ssh/crypto.conf` puts first (macOS 27.2.1:
+/// `KexAlgorithms ^ecdh-sha2-nistp256`).
+const APPLE_FIRST_KEX: &str = "ecdh-sha2-nistp256";
+
+const APPLE_ORDER_NOTE: &str = "\
+On macOS this is Apple's default: /etc/ssh/crypto.conf puts
+ecdh-sha2-nistp256 first.
+";
+
+const MACOS_WHICH_SSH_NOTE: &str = "\
+macOS's own tools and some apps use Apple's /usr/bin/ssh, which may
+differ.
+";
+
+/// How to get a newer OpenSSH on `os`.
+fn upgrade_advice(os: Os) -> &'static str {
+    match os {
+        Os::Linux => LINUX_UPGRADE_ADVICE,
+        Os::MacOs => MACOS_UPGRADE_ADVICE,
+    }
+}
 
 /// The part of the explanation for a classical method used first that says
 /// what that means.
@@ -162,7 +191,8 @@ pub fn parse_algorithm_list(output: &str) -> Vec<String> {
 
 /// Rate the client from its version (`ssh -V`), supported key exchange
 /// methods (`ssh -Q kex`), key types (`ssh -Q key`) and effective
-/// configuration (`ssh -G`, `None` if it could not be read). Returns the key
+/// configuration (`ssh -G`, `None` if it could not be read). `os` chooses
+/// platform-specific advice; the ratings do not depend on it. Returns the key
 /// exchange finding, then the keys finding, then a Warn finding if the
 /// post-quantum warning is switched off, then an Info finding if the
 /// configuration gave no key exchange order.
@@ -171,19 +201,21 @@ pub fn rate_client(
     kex_methods: &[String],
     key_types: &[String],
     effective_config: Option<&EffectiveConfig>,
+    os: Os,
 ) -> Vec<Finding> {
     let offered = effective_config
         .map(|config| config.kex_algorithms.as_slice())
         .filter(|offered| !offered.is_empty());
 
     let mut findings = vec![
-        rate_key_exchange(version, kex_methods, offered),
-        rate_keys(version, key_types),
+        rate_key_exchange(version, kex_methods, offered, os),
+        rate_keys(version, key_types, os),
     ];
     let warning_off = effective_config.and_then(|config| config.warn_weak_crypto) == Some(false);
     if warning_off {
         findings.push(rated_finding(
             version,
+            os,
             Severity::Warn,
             WARNING_SUBJECT,
             "post-quantum warning switched off",
@@ -193,6 +225,7 @@ pub fn rate_client(
     if offered.is_none() {
         findings.push(rated_finding(
             version,
+            os,
             Severity::Info,
             CONFIGURATION_SUBJECT,
             "configuration could not be read, not checked",
@@ -228,6 +261,7 @@ fn rate_key_exchange(
     version: &OpenSshVersion,
     supported: &[String],
     offered: Option<&[String]>,
+    os: Os,
 ) -> Finding {
     let (severity, message, explanation) = if supported.is_empty() {
         (
@@ -237,29 +271,29 @@ fn rate_key_exchange(
         )
     } else {
         match offered {
-            Some(offered) => rate_offered_key_exchange(supported, offered),
-            None => rate_supported_key_exchange(supported),
+            Some(offered) => rate_offered_key_exchange(supported, offered, os),
+            None => rate_supported_key_exchange(supported, os),
         }
     };
-    rated_finding(version, severity, KEX_SUBJECT, message, &explanation)
+    rated_finding(version, os, severity, KEX_SUBJECT, message, &explanation)
 }
 
 /// Rate by what is supported only.
-fn rate_supported_key_exchange(supported: &[String]) -> Rating {
+fn rate_supported_key_exchange(supported: &[String], os: Os) -> Rating {
     if let Some((method, classical)) = MLKEM_KEX_METHODS
         .iter()
         .find(|(method, _)| contains(supported, method))
     {
         mlkem_rating("supports", method, classical)
     } else if supported.iter().any(|name| is_sntrup(name)) {
-        sntrup_rating()
+        sntrup_rating(os)
     } else {
-        no_post_quantum_rating()
+        no_post_quantum_rating(os)
     }
 }
 
 /// Rate by the first method offered; `supported` decides the advice.
-fn rate_offered_key_exchange(supported: &[String], offered: &[String]) -> Rating {
+fn rate_offered_key_exchange(supported: &[String], offered: &[String], os: Os) -> Rating {
     let first = offered[0].as_str();
     if let Some((method, classical)) = MLKEM_KEX_METHODS
         .iter()
@@ -268,13 +302,13 @@ fn rate_offered_key_exchange(supported: &[String], offered: &[String]) -> Rating
         return mlkem_rating("offers first", method, classical);
     }
     if is_sntrup(first) {
-        return sntrup_rating();
+        return sntrup_rating(os);
     }
 
     let Some(best) = best_post_quantum_method(supported) else {
-        return no_post_quantum_rating();
+        return no_post_quantum_rating(os);
     };
-    let fix = configuration_fix(best);
+    let fix = format!("{}{}", order_cause(os, first), configuration_fix(best));
     match offered.iter().find(|name| is_post_quantum(name)) {
         Some(later) => (
             Severity::Action,
@@ -313,19 +347,19 @@ fn mlkem_rating(verb: &str, method: &str, classical: &str) -> Rating {
     )
 }
 
-fn sntrup_rating() -> Rating {
+fn sntrup_rating(os: Os) -> Rating {
     (
         Severity::Warn,
         "post-quantum, but not the ML-KEM standard",
-        format!("{SNTRUP_EXPLANATION}\n{UPGRADE_ADVICE}"),
+        format!("{SNTRUP_EXPLANATION}\n{}", upgrade_advice(os)),
     )
 }
 
-fn no_post_quantum_rating() -> Rating {
+fn no_post_quantum_rating(os: Os) -> Rating {
     (
         Severity::Action,
         "no post-quantum key exchange",
-        format!("{NO_POST_QUANTUM_KEX_EXPLANATION}\n{UPGRADE_ADVICE}"),
+        format!("{NO_POST_QUANTUM_KEX_EXPLANATION}\n{}", upgrade_advice(os)),
     )
 }
 
@@ -348,13 +382,28 @@ fn describe_classical(name: &str) -> String {
     }
 }
 
+/// Where the classical-first order comes from. On macOS, Apple's own
+/// configuration puts ECDH P-256 first, so when that method is first the
+/// cause is known; otherwise all possible causes are named.
+fn order_cause(os: Os, first: &str) -> &'static str {
+    if os == Os::MacOs && first == APPLE_FIRST_KEX {
+        APPLE_ORDER_NOTE
+    } else {
+        GENERAL_ORDER_CAUSE
+    }
+}
+
+const GENERAL_ORDER_CAUSE: &str = "\
+The order comes from your ssh configuration (~/.ssh/config,
+/etc/ssh/ssh_config or files they include) or from the defaults
+of this OpenSSH version.
+";
+
 /// How to offer `method` first, for when the configuration puts a
 /// classical method first.
 fn configuration_fix(method: &str) -> String {
     format!(
-        "The order comes from your ssh configuration (~/.ssh/config,\n\
-         /etc/ssh/ssh_config or files they include) or from the defaults\n\
-         of this OpenSSH version. To offer {method} first, add this\n\
+        "To offer {method} first, add this\n\
          line to ~/.ssh/config before any Host or Match line, replacing\n\
          any KexAlgorithms line already there:\n  \
          KexAlgorithms ^{method}"
@@ -380,7 +429,7 @@ fn is_post_quantum(name: &str) -> bool {
     is_sntrup(name) || MLKEM_KEX_METHODS.iter().any(|(method, _)| *method == name)
 }
 
-fn rate_keys(version: &OpenSshVersion, key_types: &[String]) -> Finding {
+fn rate_keys(version: &OpenSshVersion, key_types: &[String], os: Os) -> Finding {
     let (severity, message, explanation) = if key_types.is_empty() {
         (
             Severity::Info,
@@ -400,7 +449,7 @@ fn rate_keys(version: &OpenSshVersion, key_types: &[String]) -> Finding {
             NO_MLDSA_EXPLANATION,
         )
     };
-    rated_finding(version, severity, KEYS_SUBJECT, message, explanation)
+    rated_finding(version, os, severity, KEYS_SUBJECT, message, explanation)
 }
 
 fn contains(names: &[String], wanted: &str) -> bool {
@@ -408,9 +457,10 @@ fn contains(names: &[String], wanted: &str) -> bool {
 }
 
 /// A finding about the client, starting its explanation with which client
-/// was checked.
+/// was checked (and, on macOS, that other programs may use another one).
 fn rated_finding(
     version: &OpenSshVersion,
+    os: Os,
     severity: Severity,
     subject: &str,
     message: &str,
@@ -422,9 +472,18 @@ fn rated_finding(
         detail: version.short(),
         message: message.to_string(),
         explanation: format!(
-            "Checked: {} (the ssh found on your PATH).\n{explanation}",
-            version.full()
+            "Checked: {} (the ssh found on your PATH).\n{}{explanation}",
+            version.full(),
+            which_ssh_note(os)
         ),
+    }
+}
+
+/// On macOS, programs may use another ssh than the one on `PATH`.
+fn which_ssh_note(os: Os) -> &'static str {
+    match os {
+        Os::Linux => "",
+        Os::MacOs => MACOS_WHICH_SSH_NOTE,
     }
 }
 
@@ -443,6 +502,7 @@ fn client_finding(message: &str, explanation: &str) -> Finding {
 mod tests {
     use super::{client_not_found, parse_algorithm_list, rate_client, unrecognised_version};
     use crate::finding::{Finding, Severity};
+    use crate::platform::Os;
     use crate::ssh::effective_config::EffectiveConfig;
     use crate::ssh::version::OpenSshVersion;
 
@@ -535,7 +595,14 @@ mod tests {
 
     /// Key exchange rated from `ssh -Q kex` alone (configuration unknown).
     fn kex_finding(kex: &[String]) -> Finding {
-        rate_client(&ubuntu_version(), kex, &names(&CLASSICAL_KEYS), None)[0].clone()
+        rate_client(
+            &ubuntu_version(),
+            kex,
+            &names(&CLASSICAL_KEYS),
+            None,
+            Os::Linux,
+        )[0]
+        .clone()
     }
 
     /// Key exchange rated from what is supported (`-Q`) and the order the
@@ -546,12 +613,20 @@ mod tests {
             supported,
             &names(&CLASSICAL_KEYS),
             Some(&offering(offered)),
+            Os::Linux,
         )[0]
         .clone()
     }
 
     fn keys_finding(key_types: &[String]) -> Finding {
-        rate_client(&ubuntu_version(), &names(&CLASSICAL_KEX), key_types, None)[1].clone()
+        rate_client(
+            &ubuntu_version(),
+            &names(&CLASSICAL_KEX),
+            key_types,
+            None,
+            Os::Linux,
+        )[1]
+        .clone()
     }
 
     /// All findings for a client offering ML-KEM first, with the
@@ -566,6 +641,7 @@ mod tests {
             &with(&CLASSICAL_KEX, &[MLKEM]),
             &names(&CLASSICAL_KEYS),
             Some(&config),
+            Os::Linux,
         )
     }
 
@@ -576,6 +652,7 @@ mod tests {
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
             None,
+            Os::Linux,
         )[2]
         .clone()
     }
@@ -621,6 +698,7 @@ mod tests {
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
             Some(&offering(&CLASSICAL_KEX)),
+            Os::Linux,
         );
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].subject, "key exchange");
@@ -634,6 +712,7 @@ mod tests {
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
             None,
+            Os::Linux,
         );
         assert_eq!(findings.len(), 3);
         assert_eq!(findings[0].subject, "key exchange");
@@ -661,6 +740,7 @@ mod tests {
             &with(&CLASSICAL_KEX, &[MLKEM]),
             &names(&CLASSICAL_KEYS),
             Some(&offering(&[])),
+            Os::Linux,
         );
         assert_eq!(findings.len(), 3);
         assert_eq!(findings[0].severity, Severity::Ok);
@@ -674,6 +754,7 @@ mod tests {
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
             None,
+            Os::Linux,
         ) {
             assert_eq!(finding.detail, "OpenSSH 9.6p1");
         }
@@ -1015,6 +1096,231 @@ mod tests {
         }
     }
 
+    // --- Platform -------------------------------------------------------
+
+    /// Cases that give update advice: sntrup761 only, no post-quantum key
+    /// exchange (each rated from -Q alone and with a -G order).
+    fn findings_needing_an_update(os: Os) -> Vec<Finding> {
+        let sntrup = with(&CLASSICAL_KEX, &[SNTRUP_OPENSSH_NAME]);
+        let classical = names(&CLASSICAL_KEX);
+        let keys = names(&CLASSICAL_KEYS);
+        let sntrup_first = offering(&[SNTRUP_OPENSSH_NAME, CLASSICAL_KEX[0]]);
+        let classical_only = offering(&CLASSICAL_KEX);
+        vec![
+            rate_client(&ubuntu_version(), &sntrup, &keys, None, os)[0].clone(),
+            rate_client(&ubuntu_version(), &classical, &keys, None, os)[0].clone(),
+            rate_client(&ubuntu_version(), &sntrup, &keys, Some(&sntrup_first), os)[0].clone(),
+            rate_client(
+                &ubuntu_version(),
+                &classical,
+                &keys,
+                Some(&classical_only),
+                os,
+            )[0]
+            .clone(),
+        ]
+    }
+
+    #[test]
+    fn macos_update_advice_points_to_macos_updates_and_homebrew() {
+        for finding in findings_needing_an_update(Os::MacOs) {
+            let text = one_line(&finding.explanation);
+            for wanted in [
+                "Apple's ssh is updated with macOS",
+                "Software Update",
+                "Homebrew",
+                "another source to trust",
+                "not macOS's own tools",
+            ] {
+                assert!(text.contains(wanted), "{wanted}: {text}");
+            }
+            assert!(!text.contains("Distributions"), "{text}");
+        }
+    }
+
+    #[test]
+    fn linux_update_advice_is_about_distributions() {
+        for finding in findings_needing_an_update(Os::Linux) {
+            let text = one_line(&finding.explanation);
+            assert!(
+                text.contains("Distributions usually keep one OpenSSH version"),
+                "{text}"
+            );
+            assert!(!text.contains("Homebrew"), "{text}");
+        }
+    }
+
+    #[test]
+    fn ratings_do_not_depend_on_the_os() {
+        let rated = |os: Os| -> Vec<(Severity, String, String)> {
+            findings_needing_an_update(os)
+                .into_iter()
+                .chain(rate_client(
+                    &ubuntu_version(),
+                    &with(&CLASSICAL_KEX, &[MLKEM]),
+                    &names(&CLASSICAL_KEYS),
+                    Some(&offering(&[CLASSICAL_KEX[0], MLKEM])),
+                    os,
+                ))
+                .map(|finding| (finding.severity, finding.subject, finding.message))
+                .collect()
+        };
+        assert_eq!(rated(Os::Linux), rated(Os::MacOs));
+    }
+
+    const APPLE_ORDER_SENTENCE: &str =
+        "On macOS this is Apple's default: /etc/ssh/crypto.conf puts ecdh-sha2-nistp256 first.";
+    const WHICH_SSH_NOTE: &str =
+        "macOS's own tools and some apps use Apple's /usr/bin/ssh, which may differ.";
+    const APPLE_FIRST: &str = "ecdh-sha2-nistp256";
+
+    /// Key exchange with ML-KEM supported and `offered` as the -G order.
+    fn offered_kex_on(os: Os, offered: &[&str]) -> Finding {
+        rate_client(
+            &ubuntu_version(),
+            &with(&CLASSICAL_KEX, &[MLKEM]),
+            &names(&CLASSICAL_KEYS),
+            Some(&offering(offered)),
+            os,
+        )[0]
+        .clone()
+    }
+
+    #[test]
+    fn apple_order_is_named_on_macos() {
+        // Classical used first (Apple's order), and post-quantum left out.
+        for offered in [
+            vec![APPLE_FIRST, MLKEM],
+            vec![APPLE_FIRST, CLASSICAL_KEX[0]],
+        ] {
+            let finding = offered_kex_on(Os::MacOs, &offered);
+            assert_eq!(finding.severity, Severity::Action);
+            let text = one_line(&finding.explanation);
+            assert!(text.contains(APPLE_ORDER_SENTENCE), "{text}");
+            assert!(
+                text.contains("KexAlgorithms ^mlkem768x25519-sha256"),
+                "{text}"
+            );
+        }
+    }
+
+    const GENERAL_CAUSE: &str = "The order comes from your ssh configuration";
+
+    #[test]
+    fn apple_order_replaces_the_general_cause() {
+        // The cause is known, so the fix follows straight after it.
+        for offered in [
+            vec![APPLE_FIRST, MLKEM],
+            vec![APPLE_FIRST, CLASSICAL_KEX[0]],
+        ] {
+            let text = one_line(&offered_kex_on(Os::MacOs, &offered).explanation);
+            assert!(!text.contains(GENERAL_CAUSE), "{text}");
+            assert!(
+                text.contains(&format!(
+                    "{APPLE_ORDER_SENTENCE} To offer mlkem768x25519-sha256 first, add this \
+                     line to ~/.ssh/config before any Host or Match line"
+                )),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn general_cause_is_kept_without_apples_order() {
+        for (os, offered) in [
+            (Os::Linux, vec![APPLE_FIRST, MLKEM]),
+            (Os::MacOs, vec![CLASSICAL_KEX[0], MLKEM]),
+        ] {
+            let text = one_line(&offered_kex_on(os, &offered).explanation);
+            assert!(text.contains(GENERAL_CAUSE), "{os:?} {offered:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn apple_order_is_not_named_elsewhere() {
+        let cases = [
+            (Os::Linux, vec![APPLE_FIRST, MLKEM]),
+            // macOS, but another classical method first: not Apple's order.
+            (Os::MacOs, vec![CLASSICAL_KEX[0], MLKEM]),
+            // macOS, ML-KEM first: nothing to explain.
+            (Os::MacOs, vec![MLKEM, APPLE_FIRST]),
+        ];
+        for (os, offered) in cases {
+            let text = one_line(&offered_kex_on(os, &offered).explanation);
+            assert!(!text.contains("crypto.conf"), "{os:?} {offered:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn apple_order_is_not_named_without_post_quantum_support() {
+        // Then the advice is to update; Apple's file is not the cause.
+        let findings = rate_client(
+            &ubuntu_version(),
+            &names(&CLASSICAL_KEX),
+            &names(&CLASSICAL_KEYS),
+            Some(&offering(&[APPLE_FIRST, CLASSICAL_KEX[0]])),
+            Os::MacOs,
+        );
+        assert!(
+            !findings[0].explanation.contains("crypto.conf"),
+            "{}",
+            findings[0].explanation
+        );
+    }
+
+    /// Every rated finding: key exchange, keys, warning off, and
+    /// configuration not checked.
+    fn every_rated_finding(os: Os) -> Vec<Finding> {
+        let warning_off = EffectiveConfig {
+            kex_algorithms: names(&[MLKEM]),
+            warn_weak_crypto: Some(false),
+        };
+        let mut findings = rate_client(
+            &ubuntu_version(),
+            &with(&CLASSICAL_KEX, &[MLKEM]),
+            &names(&CLASSICAL_KEYS),
+            Some(&warning_off),
+            os,
+        );
+        findings.extend(rate_client(
+            &ubuntu_version(),
+            &names(&CLASSICAL_KEX),
+            &names(&CLASSICAL_KEYS),
+            None,
+            os,
+        ));
+        findings
+    }
+
+    #[test]
+    fn macos_explanations_say_which_ssh_was_checked() {
+        let findings = every_rated_finding(Os::MacOs);
+        let subjects: Vec<&str> = findings.iter().map(|f| f.subject.as_str()).collect();
+        assert!(subjects.contains(&"WarnWeakCrypto"), "{subjects:?}");
+        assert!(subjects.contains(&"configuration"), "{subjects:?}");
+        for finding in &findings {
+            let text = one_line(&finding.explanation);
+            assert!(text.contains(WHICH_SSH_NOTE), "{}: {text}", finding.subject);
+            // Right after the line saying which ssh was checked.
+            assert!(
+                text.contains(&format!("(the ssh found on your PATH). {WHICH_SSH_NOTE}")),
+                "{}: {text}",
+                finding.subject
+            );
+        }
+    }
+
+    #[test]
+    fn linux_explanations_have_no_which_ssh_note() {
+        for finding in every_rated_finding(Os::Linux) {
+            assert!(
+                !finding.explanation.contains("/usr/bin/ssh"),
+                "{}",
+                finding.explanation
+            );
+        }
+    }
+
     // --- Keys -----------------------------------------------------------
 
     #[test]
@@ -1144,6 +1450,7 @@ mod tests {
             &names(&CLASSICAL_KEX),
             &names(&CLASSICAL_KEYS),
             None,
+            Os::Linux,
         ) {
             assert!(
                 finding

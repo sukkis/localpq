@@ -12,7 +12,13 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # Linux and macOS: some texts differ by platform (platform::Os), and
+    # clippy on macOS is the only place its cfg branch is compiled.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Check out code
@@ -21,8 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # rustup is preinstalled on GitHub's Ubuntu runners, so no third-party
-      # toolchain action is needed.
+      # rustup is preinstalled on GitHub's Ubuntu and macOS runners, so no
+      # third-party toolchain action is needed.
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
 
@@ -40,8 +46,9 @@ jobs:
       - name: Timeout tests
         run: cargo test --locked --lib timeout -- --ignored
 
-      # The runner image ships the OpenSSH client. This checks that localpq
-      # recognises a real ssh's output; it asserts no particular version.
+      # Both runner images ship an OpenSSH client (on macOS, Apple's, with
+      # Apple's /etc/ssh configuration). This checks that localpq recognises
+      # a real ssh's output; it asserts no particular version.
       - name: Smoke test against the real ssh
         run: |
           ssh -V

@@ -19,6 +19,7 @@
 //! from stdout. Rating lives in `capability`; this module only runs things.
 
 use crate::finding::Finding;
+use crate::platform::CURRENT_OS;
 use crate::ssh::capability::{
     client_not_found, parse_algorithm_list, rate_client, unrecognised_version,
 };
@@ -75,6 +76,7 @@ pub fn check_client(program: &OsStr) -> Vec<Finding> {
         &kex_methods,
         &key_types,
         effective_config.as_ref(),
+        CURRENT_OS,
     )
 }
 
@@ -411,6 +413,8 @@ mod tests {
 
     /// stdin must be empty (`/dev/null`), so a broken or fake `ssh` cannot
     /// wait for input. The fake only answers if its stdin is /dev/null.
+    /// Linux only because the fake reads `/proc`; the code under test is the
+    /// same on every Unix.
     #[cfg(target_os = "linux")]
     #[test]
     fn ssh_gets_empty_stdin() {
