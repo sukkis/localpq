@@ -280,11 +280,12 @@ fn rate_offered_key_exchange(supported: &[String], offered: &[String]) -> Rating
             Severity::Action,
             "post-quantum available, classical used first",
             format!(
-                "Your ssh client offers the classical {first} before the\n\
+                "Your ssh client offers {} before the\n\
                  post-quantum {later}. A server picks the first method in your\n\
                  list that it also supports, and nearly every server supports\n\
-                 {first}, so in practice your sessions are classical.\n\
-                 {CLASSICAL_USED_EXPLANATION}\n{fix}"
+                 classical methods, so in practice your sessions are classical.\n\
+                 {CLASSICAL_USED_EXPLANATION}\n{fix}",
+                describe_classical(first)
             ),
         ),
         None => (
@@ -326,6 +327,25 @@ fn no_post_quantum_rating() -> Rating {
         "no post-quantum key exchange",
         format!("{NO_POST_QUANTUM_KEX_EXPLANATION}\n{UPGRADE_ADVICE}"),
     )
+}
+
+/// Longest method name shown; real names have at most 36 characters.
+const MAX_SHOWN_NAME_LENGTH: usize = 64;
+
+/// "the classical <name>" if `name` (from `ssh -G` output) looks like an
+/// algorithm name, otherwise "a classical method". A real ssh prints only
+/// names it knows, but a wrapper or fake ssh could print anything, and
+/// ssh output is never echoed blindly.
+fn describe_classical(name: &str) -> String {
+    let plain = name.len() <= MAX_SHOWN_NAME_LENGTH
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-@.".contains(character));
+    if plain {
+        format!("the classical {name}")
+    } else {
+        String::from("a classical method")
+    }
 }
 
 /// How to offer `method` first, for when the configuration puts a
@@ -845,6 +865,38 @@ mod tests {
         let text = one_line(&finding.explanation);
         assert!(text.contains(CLASSICAL_KEX[0]), "{text}");
         assert!(text.contains(MLKEM), "{text}");
+    }
+
+    #[test]
+    fn classical_name_with_plain_characters_is_shown() {
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        let first = "curve25519-sha256@libssh.org";
+        let finding = used_kex_finding(&supported, &[first, MLKEM]);
+        assert!(
+            one_line(&finding.explanation).contains(first),
+            "{}",
+            finding.explanation
+        );
+    }
+
+    #[test]
+    fn unusual_first_name_is_not_echoed() {
+        // A real ssh only prints names it knows, but a wrapper or fake ssh
+        // could print anything: control characters, spaces, long text.
+        let supported = with(&CLASSICAL_KEX, &[MLKEM]);
+        let long_name = "a".repeat(65);
+        for first in [
+            "curve25519\u{1b}[2J",
+            "private host",
+            "private/path",
+            long_name.as_str(),
+        ] {
+            let finding = used_kex_finding(&supported, &[first, MLKEM]);
+            assert_eq!(finding.severity, Severity::Action, "{first:?}");
+            let text = one_line(&finding.explanation);
+            assert!(!finding.explanation.contains(first), "{first:?}: {text}");
+            assert!(text.contains("a classical method"), "{first:?}: {text}");
+        }
     }
 
     #[test]

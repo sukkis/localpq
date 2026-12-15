@@ -26,7 +26,10 @@ accepted and why, and what is still to do.
 - **`ssh` output is not echoed blindly.** Unrecognised `-V` output is never
   printed; the distribution suffix of the version is shown only if it
   consists of plain characters (tested). `-Q` names are only compared, never
-  printed.
+  printed. From `-G`, `--explain` may name the classical method offered
+  first, but only if it consists of plain algorithm-name characters and is
+  at most 64 characters long; otherwise it says "a classical method"
+  (tested). Every other method name in the texts comes from localpq itself.
 - **Query results are trusted only on success.** A `-Q` or `-G` command that
   exits with an error counts as "not checked", whatever it printed (tested).
 - **Only two settings are kept from `ssh -G`.** Its output also holds user
