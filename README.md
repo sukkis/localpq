@@ -6,7 +6,7 @@ already safe, what is safe today but not against a future quantum computer,
 and what to change, in order of urgency.
 
 It checks your **OpenSSH client** (`ssh`) and your **SSH keys**, on
-**Linux**. More checks will follow.
+**Linux** and **macOS**. More checks will follow.
 
 ## Why this matters
 
@@ -92,7 +92,9 @@ never connects to the network, and never reads your private keys (see
 
 ## Install
 
-You need Rust (`cargo`). From the project directory:
+You need Rust (`cargo`), for example from <https://rustup.rs>. On macOS,
+Rust also needs Apple's Command Line Tools; if they are not installed yet,
+run `xcode-select --install`. Then, from the project directory:
 
 ```
 cargo install --path .
@@ -135,10 +137,27 @@ command to fix it.
 
 ### Updating OpenSSH
 
-Distributions usually keep one OpenSSH version for a whole release and only
-add security fixes. Installing updates may therefore not bring a newer
-OpenSSH; a newer release of your operating system usually does. For example,
-Ubuntu 24.04 ships OpenSSH 9.6, which has sntrup761 but not ML-KEM.
+**Linux.** Distributions usually keep one OpenSSH version for a whole
+release and only add security fixes. Installing updates may therefore not
+bring a newer OpenSSH; a newer release of your operating system usually
+does. For example, Ubuntu 24.04 ships OpenSSH 9.6, which has sntrup761 but
+not ML-KEM.
+
+**macOS.** Apple's `ssh` is updated with macOS, so install macOS updates.
+Homebrew's `openssh` is an alternative: often newer, but another source to
+trust, and only programs that use it benefit, not macOS's own tools.
+
+On macOS you may not need an update at all. Apple's `ssh` supports ML-KEM,
+but Apple's own configuration (`/etc/ssh/crypto.conf`) puts the classical
+`ecdh-sha2-nistp256` first, so your sessions are classical and localpq
+reports ACTION. `localpq --explain` shows the line to add to your own
+`~/.ssh/config`; it takes precedence over Apple's file, needs no
+administrator rights, and is not undone by macOS updates.
+
+If you installed OpenSSH with Homebrew, localpq checks the `ssh` found
+first on your `PATH`, usually Homebrew's. macOS's own tools and some apps
+use Apple's `/usr/bin/ssh`. To check that one too, run
+`PATH=/usr/bin ~/.cargo/bin/localpq`.
 
 ### Exit codes
 
@@ -172,7 +191,7 @@ For use in scripts:
 
 ## Limitations
 
-- Linux only for now (macOS and Windows are planned).
+- Linux and macOS only (Windows is planned).
 - Your configuration is checked for what applies to any host. Settings in
   `Host` or `Match` blocks for specific servers are not checked.
 - With OpenSSH older than 8.8, your configuration is not checked (localpq
@@ -180,7 +199,8 @@ For use in scripts:
   what your `ssh` supports is rated.
 - The SSH server (`sshd`) is not checked.
 - Only the `ssh` found on your `PATH` is checked. SSH used through other
-  programs is not.
+  programs is not. On macOS, those may use Apple's `/usr/bin/ssh` (see
+  [Updating OpenSSH](#updating-openssh)).
 - Only the first key in a `.pub` file is checked. `authorized_keys` is not
   checked yet.
 - `~/.ssh` is found through the `HOME` environment variable. If yours is
@@ -320,6 +340,9 @@ include. `ssh -G` prints the settings they add up to.
 **`WarnWeakCrypto`** — An `ssh` setting (OpenSSH 10.1 and newer) that makes
 `ssh` warn when a connection does not use post-quantum key exchange. On by
 default; localpq warns if it is switched off.
+
+**Homebrew** — A popular package manager for macOS. Its `openssh` package
+installs a newer OpenSSH alongside Apple's.
 
 **SSH** — "Secure Shell", the standard way to log in to other computers and
 servers securely, also used by tools like git.

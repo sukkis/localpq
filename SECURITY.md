@@ -81,7 +81,9 @@ accepted and why, and what is still to do.
 - **`ssh` is taken from `PATH`.** A different program named `ssh` earlier on
   `PATH` would be run and rated instead. Whoever can change the user's `PATH`
   already controls what runs when the user types `ssh`, so localpq adds no
-  new exposure; checking the user's actual client is the point.
+  new exposure; checking the user's actual client is the point. On macOS,
+  other programs may use Apple's `/usr/bin/ssh` instead; explanations say
+  so, and the README shows how to check it.
 - **`$HOME` is trusted** to locate `~/.ssh`. A manipulated `HOME` only changes
   which directory is read; nothing is written.
 - **`ssh -G` runs `Match exec` commands.** Evaluating the configuration runs

@@ -5,8 +5,8 @@
 //! pointed at a directory that holds either nothing or a fake `ssh` script,
 //! so they never run the real `ssh` either.
 //!
-//! Unix only: the fake `ssh` is a `/bin/sh` script and the `HOME` handling
-//! is the Unix one. Revisit when other platforms are supported.
+//! Unix only (Linux and macOS): the fake `ssh` is a `/bin/sh` script and the
+//! `HOME` handling is the Unix one. Revisit for Windows.
 //!
 //! The exact output layout is not tested here (that belongs to the report
 //! module); these tests check exit codes and that the right things appear.

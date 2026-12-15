@@ -1,14 +1,60 @@
 # Architecture
 
-localpq is a small, read-only Rust command-line tool. This document records
-the design decisions that shape it.
+localpq is a small, read-only Rust command-line tool with no dependencies.
+It inspects the user's own machine, never changes files and never opens
+network connections. This document explains how it works and records the
+design decisions behind it.
 
-## Shape
+## How it works
+
+```
+             ┌─ client check: run ssh -V / -Q / -G ─┐
+arguments ──>│                                      ├──> findings ──> report + exit code
+             └─ key check: read *.pub in ~/.ssh ────┘
+```
+
+**Two checks, one list of findings.** Each check returns `Finding`s
+(severity, subject, detail, message, explanation). The report and the exit
+code come from that list alone, so a new check plugs in without touching
+the output. Severities are OK, INFO, WARN and ACTION; only ACTION gives
+exit code 1.
+
+**Client check.** localpq runs the `ssh` found on `PATH`, the one the user
+actually types, and asks it three things: its version (`-V`), the methods
+it supports (`-Q kex`, `-Q key`), and the settings the user's configuration
+gives it (`-G`). Nothing connects anywhere. The rating uses what `ssh`
+reports, not its version number, because distributions backport changes.
+Key exchange is rated on the method `ssh` offers *first*, because that is
+the one a server picks; the supported list decides the advice (change the
+configuration, or update OpenSSH).
+
+**Key check.** localpq lists `~/.ssh` (and any `--ssh-dir`) and rates each
+public key file by its key type. It never opens a private key that has a
+`.pub` next to it; without one, it only looks at the first line to report
+"private key without public key".
+
+**Report.** Client first (key exchange is the urgent risk), then keys. One
+line per finding; `--explain` adds plain-language advice and the exact fix.
+
+**Platforms.** Linux and macOS. Everything OS-specific lives in
+`platform.rs`: where `~/.ssh` is, the name of the `ssh` program, and an
+`Os` value (`Linux` or `MacOs`, chosen at build time) that selects
+platform-specific advice. Ratings never depend on the platform.
+
+## Code layout
+
+Pure modules work on strings and bytes and are unit-tested without the
+disk. Only `audit.rs`, `ssh/scan.rs` and `platform.rs` touch the file
+system, and only `ssh/client.rs` runs another program.
 
 ```
 main.rs            arguments -> checks -> report -> exit code  (thin)
 cli.rs             argument parsing
 audit.rs           which directories to scan (default + --ssh-dir, de-duplicated)
+platform.rs        OS-specific knowledge (Os, SSH dir, ssh program name)
+finding.rs         Finding, Severity, exit-code rule            (pure)
+report.rs          findings -> text                             (pure)
+base64.rs          minimal decoder                              (pure)
 ssh/scan.rs        one directory -> findings                    (file access)
 ssh/pubkey.rs      public key line and key data parsing         (pure)
 ssh/private_key.rs recognise a private key by its first line   (pure)
@@ -17,101 +63,83 @@ ssh/client.rs      run ssh -V / -Q / -G with a timeout          (runs ssh)
 ssh/version.rs     parse the ssh -V line                        (pure)
 ssh/effective_config.rs  keep two settings from ssh -G output   (pure)
 ssh/capability.rs  parse ssh -Q lists, rate the client          (pure)
-base64.rs          minimal decoder                              (pure)
-finding.rs         Finding, Severity, exit-code rule            (pure)
-report.rs          findings -> text                             (pure)
-platform.rs        OS-specific knowledge (SSH dir, ssh program name)
 ```
-
-## Decisions
-
-- **Local, read-only, offline.** localpq inspects the user's own machine,
-  never changes files and never opens network connections. Remote servers are
-  out of scope; existing tools cover them.
-- **Pure core, file access at the edges.** Parsing, rating and reporting work
-  on strings and bytes and are unit-tested without touching the disk. Only
-  `ssh/scan.rs`, `audit.rs` and `platform.rs` read the file system, and only
-  `ssh/client.rs` runs another program.
-- **Checks produce findings.** Every check returns `Finding`s (severity,
-  subject, detail, message, explanation). Output and exit code derive from
-  them, so new checks plug in without changing the report.
-- **Exit code 1 only for ACTION.** Classical keys are WARN; nearly everyone
-  has one, and a non-zero exit for them would make the code useless in
-  scripts.
-- **Ask the client, don't trust the version.** The OpenSSH rating comes from
-  what `ssh` reports (`-Q kex`, `-Q key`, `-G`), because distributions
-  backport changes; the `ssh -V` version is shown for information only. Only
-  exact algorithm names count.
-- **Rate what is used: the first method offered.** A server picks the first
-  method in the client's list that it also supports, so key exchange is
-  rated on the first method in `ssh -G`'s `kexalgorithms`. A classical
-  method first is ACTION, like no post-quantum method at all. `ssh -Q`
-  decides the advice (change `KexAlgorithms` or update OpenSSH). One finding,
-  not "supported" and "used" side by side. If `-G` fails, the `-Q` list is
-  rated and an INFO says the configuration was not checked.
-- **`ssh -G` for one reserved host, without DNS.** It runs for
-  `localpq.invalid` (RFC 2606), so it shows what applies to any host; per-host
-  blocks are not evaluated, since that would need host names from the config.
-  `-o CanonicalizeHostname=no -o CanonicalizePermittedCNAMEs=none` stop
-  canonicalisation lookups; clients before 8.8 reject the second option and
-  fall back to the `-Q` rating. Only `kexalgorithms` and `warnweakcrypto` are
-  kept from the output.
-- **`WarnWeakCrypto no` is WARN, always.** It hides servers without
-  post-quantum key exchange, which make sessions classical whatever the
-  client offers.
-- **Exact key type names only.** Key files are rated and shown by exact
-  OpenSSH type names; anything else is "unknown type" and never printed, as
-  it may be a host name or other private text.
-- **Every ML-KEM hybrid is OK.** With X25519 or with the NIST curves
-  (FIPS-mode systems). Authorities differ on curves and sizes; localpq rates
-  what OpenSSH offers and mentions such preferences in explanations, not in
-  the rating.
-- **sntrup761 first is WARN.** It protects sessions that use it, but it is
-  not the ML-KEM standard recommended by NIST and EU guidance.
-- **The `ssh` on `PATH`.** localpq checks the client the user actually runs.
-  It runs it with empty stdin and a 10-second timeout per run, built from the
-  standard library (`try_wait` polling, output read in threads). After a
-  kill it does not wait for commands `ssh` started (`Match exec`).
-- **Client problems are INFO, not errors.** No `ssh`, unrecognised `-V`
-  output, failing or timed-out `-Q` / `-G` runs give an INFO finding, like a
-  missing `~/.ssh`. Unrecognised output is never printed.
-- **Client only.** The SSH server (`sshd`) needs its own check, usually with
-  root rights; it is not part of the client check.
-- **Report order: client first, then keys.** Key exchange is the more urgent
-  risk. One column layout and one summary across both sections.
-- **Classical keys are WARN, not ACTION.** The urgent post-quantum risk is
-  key exchange (recorded traffic), not authentication keys.
-- **Zero dependencies.** Argument parsing and base64 decoding are written by
-  hand (both small and well tested). Fewer dependencies means less code to
-  trust in a security tool.
-- **Public key data only.** Keys are rated from `.pub` files. Private keys
-  are never opened when a `.pub` exists; otherwise only a bounded first-line
-  check identifies them.
-- **Home directory from `$HOME`.** OpenSSH uses the user database instead;
-  reading it would need `libc` or `unsafe`. The two almost always agree, and
-  `--ssh-dir` covers the rest. A relative or empty `HOME` is rejected.
-- **Platform code in one module.** OS differences live in `platform.rs`. Only
-  Linux/Unix is implemented; other platforms get a stub.
-- **No recursion, symlinked files followed, symlinked directories not.**
-  `~/.ssh` is flat by convention; following directory links risks loops and
-  scanning far more than intended. A broken `*.pub` link is reported, so a
-  key that silently went missing is noticed; other broken links are ignored.
-- **Messages short, explanations separate.** One line per finding by default;
-  `--explain` adds plain-language advice with the exact fix command.
 
 ## Testing
 
-- Unit tests next to each module; shared helpers in `src/test_support.rs`.
-- Integration tests in `tests/cli.rs` run the real binary with `HOME` and
-  `PATH` pointed at temporary directories, so they never touch the
-  developer's own keys or run the real `ssh`. A fake `ssh` is a small shell
-  script; these tests are Unix only.
-- Tests that write a script and start processes take turns (a lock), because
-  running a just-written file while another thread starts a process can fail
-  with "Text file busy".
-- One opt-in smoke test (`just smoke`, also run in CI) runs the real `ssh` and
-  only checks that its output, including `ssh -G`, is recognised (needs
-  OpenSSH 8.8 or newer).
-- Two slow tests that wait for the timeout are ignored by default
-  (`just timeout`, also run in CI).
-- All test keys are synthetic: made-up bytes laid out like real key data.
+- Unit tests sit next to each module; shared helpers are in
+  `src/test_support.rs`. Platform texts are tested for every `Os` on every
+  machine.
+- `tests/cli.rs` runs the real binary with `HOME` and `PATH` pointed at
+  temporary directories and a fake `ssh` shell script, so tests never touch
+  the developer's keys or real `ssh` (Unix only). Tests that write and start
+  scripts take turns, to avoid "Text file busy".
+- Opt-in, also run in CI: a smoke test against the real `ssh` that only
+  checks its output is recognised (`just smoke`, OpenSSH 8.8+), and two
+  slow timeout tests (`just timeout`).
+- CI runs everything on Linux and macOS.
+- All test keys are synthetic.
+
+## Design decisions
+
+### Scope and safety
+- **Local, read-only, offline.** Remote servers are out of scope; other
+  tools cover them.
+- **Client only.** The SSH server (`sshd`) needs its own check, usually
+  with root rights.
+- **Public key data only.** Private keys are never opened when a `.pub`
+  exists; otherwise only a bounded first-line check identifies them.
+- **Zero dependencies.** Argument parsing and base64 decoding are written
+  by hand: less code to trust in a security tool.
+
+### Ratings
+- **Exit code 1 only for ACTION.** Nearly everyone has a classical key; a
+  non-zero exit for WARN would make the code useless in scripts.
+- **Classical keys are WARN, not ACTION.** The urgent risk is key exchange
+  (recorded traffic), not login keys.
+- **Rate the first method offered.** A classical method first is ACTION,
+  like no post-quantum method at all. One finding, not "supported" and
+  "used" side by side.
+- **Every ML-KEM hybrid is OK** (X25519 or NIST curves). Authorities differ
+  on curves and sizes; explanations mention it, ratings don't.
+- **sntrup761 first is WARN.** Post-quantum, but not the ML-KEM standard.
+- **`WarnWeakCrypto no` is WARN, always.** It hides servers without
+  post-quantum key exchange.
+
+### Client check
+- **The `ssh` on `PATH`.** It is the client the user runs. On macOS,
+  explanations note that Apple's tools may use `/usr/bin/ssh` instead;
+  localpq does not resolve `PATH` itself.
+- **Ask the client, don't trust the version.** Only exact algorithm names
+  count; the version is shown for information.
+- **`ssh -G` for one reserved host, without DNS.** `localpq.invalid`
+  (RFC 2606) shows what applies to any host; per-host blocks are not
+  evaluated, as that would need host names from the config.
+  `CanonicalizeHostname=no` and `CanonicalizePermittedCNAMEs=none` prevent
+  lookups; clients before 8.8 reject the latter and fall back to the `-Q`
+  rating. Only `kexalgorithms` and `warnweakcrypto` are kept.
+- **Bounded runs.** Empty stdin and a 10-second timeout per run, built from
+  the standard library. After a kill, commands `ssh` started (`Match exec`)
+  are not waited for.
+- **Client problems are INFO, not errors.** No `ssh`, unrecognised output,
+  failed or timed-out runs. Unrecognised output is never printed.
+
+### Keys
+- **Exact key type names only.** Anything else is "unknown type" and never
+  printed: it may be a host name or other private text.
+- **No recursion; symlinked files followed, directories not.** `~/.ssh` is
+  flat by convention; directory links risk loops. A broken `*.pub` link is
+  reported, so a key that went missing is noticed.
+- **Home from `$HOME`.** OpenSSH uses the user database, which would need
+  `libc` or `unsafe`; the two almost always agree, and `--ssh-dir` covers
+  the rest. A relative or empty `HOME` is rejected.
+
+### Platforms
+- **One `Os` value, chosen once.** Only `CURRENT_OS` depends on the build
+  target; everything else takes an `Os`, so every platform's texts are
+  tested on every machine. Other Unix systems use the Linux texts. Windows
+  is not implemented.
+- **macOS advice names Apple's default.** Apple's `/etc/ssh/crypto.conf`
+  puts classical ECDH P-256 first; the explanation says so, and the fix is a
+  line in `~/.ssh/config` (no sudo, survives updates), not editing system
+  files.

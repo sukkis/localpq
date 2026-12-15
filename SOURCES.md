@@ -159,6 +159,13 @@ edition (December 2024); NCSC-NL news (December 2026).
 - **draft-ietf-sshm-composite-sigs** (work in progress): post-quantum
   signatures for SSH, including `ssh-mldsa44-ed25519`.
   <https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/>
+- **Apple's ssh configuration on macOS** (read on macOS 27.2.1, December
+  2026): `/etc/ssh/crypto.conf`, included for all hosts through
+  `/etc/ssh/ssh_config.d/100-macos.conf`, sets
+  `KexAlgorithms ^ecdh-sha2-nistp256` ("favoring higher-performance FIPS
+  algorithms"). Apple's `ssh` itself has upstream's order, ML-KEM first.
+  localpq's macOS explanation names this file; check it again with each
+  major macOS release.
 - **OpenSSH release notes:** ML-KEM from 9.9 and default from 10.0;
   warning on connections without post-quantum key exchange
   (`WarnWeakCrypto`) from 10.1; experimental ML-DSA keys in 10.4 and 10.5,

@@ -413,6 +413,8 @@ mod tests {
 
     /// stdin must be empty (`/dev/null`), so a broken or fake `ssh` cannot
     /// wait for input. The fake only answers if its stdin is /dev/null.
+    /// Linux only because the fake reads `/proc`; the code under test is the
+    /// same on every Unix.
     #[cfg(target_os = "linux")]
     #[test]
     fn ssh_gets_empty_stdin() {
