@@ -308,7 +308,7 @@ fn rate_offered_key_exchange(supported: &[String], offered: &[String], os: Os) -
     let Some(best) = best_post_quantum_method(supported) else {
         return no_post_quantum_rating(os);
     };
-    let fix = format!("{}{}", apple_order_note(os, first), configuration_fix(best));
+    let fix = format!("{}{}", order_cause(os, first), configuration_fix(best));
     match offered.iter().find(|name| is_post_quantum(name)) {
         Some(later) => (
             Severity::Action,
@@ -382,23 +382,28 @@ fn describe_classical(name: &str) -> String {
     }
 }
 
-/// On macOS, Apple's own configuration puts ECDH P-256 first; say so when
-/// that is the method offered first.
-fn apple_order_note(os: Os, first: &str) -> &'static str {
+/// Where the classical-first order comes from. On macOS, Apple's own
+/// configuration puts ECDH P-256 first, so when that method is first the
+/// cause is known; otherwise all possible causes are named.
+fn order_cause(os: Os, first: &str) -> &'static str {
     if os == Os::MacOs && first == APPLE_FIRST_KEX {
         APPLE_ORDER_NOTE
     } else {
-        ""
+        GENERAL_ORDER_CAUSE
     }
 }
+
+const GENERAL_ORDER_CAUSE: &str = "\
+The order comes from your ssh configuration (~/.ssh/config,
+/etc/ssh/ssh_config or files they include) or from the defaults
+of this OpenSSH version.
+";
 
 /// How to offer `method` first, for when the configuration puts a
 /// classical method first.
 fn configuration_fix(method: &str) -> String {
     format!(
-        "The order comes from your ssh configuration (~/.ssh/config,\n\
-         /etc/ssh/ssh_config or files they include) or from the defaults\n\
-         of this OpenSSH version. To offer {method} first, add this\n\
+        "To offer {method} first, add this\n\
          line to ~/.ssh/config before any Host or Match line, replacing\n\
          any KexAlgorithms line already there:\n  \
          KexAlgorithms ^{method}"
@@ -1196,6 +1201,38 @@ mod tests {
                 text.contains("KexAlgorithms ^mlkem768x25519-sha256"),
                 "{text}"
             );
+        }
+    }
+
+    const GENERAL_CAUSE: &str = "The order comes from your ssh configuration";
+
+    #[test]
+    fn apple_order_replaces_the_general_cause() {
+        // The cause is known, so the fix follows straight after it.
+        for offered in [
+            vec![APPLE_FIRST, MLKEM],
+            vec![APPLE_FIRST, CLASSICAL_KEX[0]],
+        ] {
+            let text = one_line(&offered_kex_on(Os::MacOs, &offered).explanation);
+            assert!(!text.contains(GENERAL_CAUSE), "{text}");
+            assert!(
+                text.contains(&format!(
+                    "{APPLE_ORDER_SENTENCE} To offer mlkem768x25519-sha256 first, add this \
+                     line to ~/.ssh/config before any Host or Match line"
+                )),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn general_cause_is_kept_without_apples_order() {
+        for (os, offered) in [
+            (Os::Linux, vec![APPLE_FIRST, MLKEM]),
+            (Os::MacOs, vec![CLASSICAL_KEX[0], MLKEM]),
+        ] {
+            let text = one_line(&offered_kex_on(os, &offered).explanation);
+            assert!(text.contains(GENERAL_CAUSE), "{os:?} {offered:?}: {text}");
         }
     }
 
