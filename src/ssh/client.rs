@@ -2,13 +2,14 @@
 //!
 //! Runs `<program> -V`, `<program> -Q kex` and `<program> -Q key`. None of
 //! these connect anywhere or read keys. The program's stdin is empty
-//! (`/dev/null`), so it cannot wait for input; there is no timeout.
+//! (`/dev/null`), so it cannot wait for input, and each run is killed after
+//! `CHILD_TIMEOUT`.
 //!
 //! - Program not found: Info "not found".
-//! - It cannot be started for another reason, or `-V` is not a recognised
-//!   OpenSSH version: Info "unrecognised", no further queries.
-//! - A `-Q` query fails (cannot run, or exits with an error): its list is
-//!   empty, which the rating reports as "not checked".
+//! - It cannot be started for another reason, times out, or `-V` is not a
+//!   recognised OpenSSH version: Info "unrecognised", no further queries.
+//! - A `-Q` query fails (cannot run, exits with an error, times out): its
+//!   list is empty, which the rating reports as "not checked".
 //!
 //! The version is read from stderr, where `ssh -V` prints it; query results
 //! from stdout. Rating lives in `capability`; this module only runs things.
@@ -19,13 +20,24 @@ use crate::ssh::capability::{
 };
 use crate::ssh::version::parse_version;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Longest time one run of `ssh` may take before it is killed. The real
+/// `ssh -V` and `-Q` answer at once; this guards against a broken or fake
+/// `ssh`.
+pub(crate) const CHILD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often to check whether the program has exited.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Check the OpenSSH client `program` (a name looked up on `PATH`, or a
 /// path) and return its findings.
 pub fn check_client(program: &OsStr) -> Vec<Finding> {
-    let version_output = match run(program, &["-V"]) {
+    let version_output = match run(program, &["-V"], CHILD_TIMEOUT) {
         Ok(output) => output,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return vec![client_not_found()],
         Err(_) => return vec![unrecognised_version()],
@@ -43,7 +55,7 @@ pub fn check_client(program: &OsStr) -> Vec<Finding> {
 
 /// The names `<program> -Q <what>` lists, or an empty list if it fails.
 fn query(program: &OsStr, what: &str) -> Vec<String> {
-    match run(program, &["-Q", what]) {
+    match run(program, &["-Q", what], CHILD_TIMEOUT) {
         Ok(output) if output.status.success() => {
             parse_algorithm_list(&String::from_utf8_lossy(&output.stdout))
         }
@@ -52,22 +64,86 @@ fn query(program: &OsStr, what: &str) -> Vec<String> {
 }
 
 /// Run `program` with `args` and empty stdin; capture stdout and stderr.
-fn run(program: &OsStr, args: &[&str]) -> io::Result<Output> {
-    Command::new(program)
+/// If it has not finished within `timeout`, kill it and return a
+/// `TimedOut` error.
+///
+/// stdout and stderr are read in background threads while the program runs,
+/// so it cannot block on a full pipe. After a kill the readers are not waited
+/// for: a command the program started (e.g. by ssh for `Match exec`) may
+/// still hold stderr open. They end when it closes, or when localpq exits.
+fn run(program: &OsStr, args: &[&str], timeout: Duration) -> io::Result<Output> {
+    let deadline = Instant::now() + timeout;
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = read_in_background(child.stdout.take());
+    let stderr = read_in_background(child.stderr.take());
+
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            // Errors here mean it has already exited; either way it is gone.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        thread::sleep(POLL_INTERVAL);
+    };
+
+    // The program has exited, but a command it started may still hold its
+    // output open, so collecting also stops at the deadline.
+    Ok(Output {
+        status,
+        stdout: collect(&stdout, deadline)?,
+        stderr: collect(&stderr, deadline)?,
+    })
+}
+
+/// Read all of `pipe` in a new thread; the result arrives on the receiver.
+fn read_in_background<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = match pipe {
+            Some(mut pipe) => pipe.read_to_end(&mut bytes).map(|_| bytes),
+            None => Ok(bytes),
+        };
+        // The receiver is gone only if `run` has given up; nothing to do.
+        let _ = sender.send(result);
+    });
+    receiver
+}
+
+/// Wait for a reader's result until `deadline`.
+fn collect(reader: &Receiver<io::Result<Vec<u8>>>, deadline: Instant) -> io::Result<Vec<u8>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match reader.recv_timeout(remaining) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(timed_out()),
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("output reader stopped")),
+    }
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "timed out")
 }
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::check_client;
+    use super::{CHILD_TIMEOUT, check_client, run};
     use crate::finding::{Finding, Severity};
     use crate::ssh::capability::{client_not_found, unrecognised_version};
     use crate::test_support::TestDir;
     use std::ffi::OsStr;
+    use std::io;
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
 
     /// Writing a script and running it while another test thread starts a
     /// process can fail with "Text file busy" (ETXTBSY): the other child
@@ -226,5 +302,96 @@ mod tests {
         let findings = check(&dir, &script);
 
         assert_ne!(findings, vec![unrecognised_version()]);
+    }
+
+    // --- Timeout ----------------------------------------------------------
+
+    const SHORT_TIMEOUT: Duration = Duration::from_millis(200);
+
+    /// Run `script` as a program with the given timeout.
+    fn run_script(
+        dir: &TestDir,
+        script: &str,
+        timeout: Duration,
+    ) -> io::Result<std::process::Output> {
+        let _turn = one_at_a_time();
+        let program: PathBuf = dir.write_executable("ssh", script);
+        run(program.as_os_str(), &["-V"], timeout)
+    }
+
+    #[test]
+    fn timeout_is_ten_seconds() {
+        assert_eq!(CHILD_TIMEOUT, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn fast_program_output_is_returned() {
+        let dir = TestDir::new("timeout-fast");
+        let output = run_script(
+            &dir,
+            "#!/bin/sh\nprintf out; printf err >&2\n",
+            SHORT_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"out");
+        assert_eq!(output.stderr, b"err");
+    }
+
+    #[test]
+    fn output_larger_than_a_pipe_buffer_is_read_in_full() {
+        // A pipe holds about 64 KiB. If output were only read after the
+        // program exits, the program would block on a full pipe and time out.
+        let dir = TestDir::new("timeout-large");
+        let script = "#!/bin/sh\ni=0\nwhile [ $i -lt 4000 ]; do\n  \
+                      printf '%063d\\n' $i\n  printf '%063d\\n' $i >&2\n  \
+                      i=$((i + 1))\ndone\n";
+        // The full timeout, so a slow machine does not fail this test.
+        let output = run_script(&dir, script, CHILD_TIMEOUT).unwrap();
+        assert_eq!(output.stdout.len(), 4000 * 64);
+        assert_eq!(output.stderr.len(), 4000 * 64);
+    }
+
+    // The two tests below wait for timeouts (about 2 s together), so they are
+    // ignored by default. Run with: just timeout
+
+    #[test]
+    #[ignore = "slow: waits for a timeout"]
+    fn slow_program_is_killed_after_the_timeout() {
+        // Without a kill, the marker file would appear after a second.
+        let dir = TestDir::new("timeout-slow");
+        let marker = dir.path().join("still-running");
+        let script = format!("#!/bin/sh\nsleep 1\ntouch '{}'\n", marker.display());
+
+        let started = Instant::now();
+        let result = run_script(&dir, &script, SHORT_TIMEOUT);
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "the program was not killed");
+    }
+
+    #[test]
+    #[ignore = "slow: waits for a timeout"]
+    fn timeout_does_not_wait_for_a_command_holding_stderr() {
+        // Like a `Match exec` command that ssh started: it keeps stderr open
+        // after the program itself is killed. localpq must not wait for it.
+        let dir = TestDir::new("timeout-stderr-held");
+        let script = "#!/bin/sh\n(sleep 2) &\nsleep 2\n";
+
+        let started = Instant::now();
+        let result = run_script(&dir, script, SHORT_TIMEOUT);
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

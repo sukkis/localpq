@@ -10,6 +10,11 @@ accepted and why, and what is still to do.
   program localpq runs is `ssh`, with `-V`, `-Q kex` and `-Q key`: no host,
   no connection, no keys involved.
 - **`ssh` cannot wait for input.** Its stdin is empty (`/dev/null`) (tested).
+- **`ssh` cannot hang localpq.** Each run is killed after 10 seconds and
+  counts as "not checked". Output is read while it runs, so a full pipe
+  cannot block it; after a kill, localpq does not wait for commands `ssh`
+  may have started (they keep running until they finish on their own)
+  (tested; the slow tests run with `just timeout`).
 - **`ssh` output is not echoed blindly.** Unrecognised `-V` output is never
   printed; the distribution suffix of the version is shown only if it
   consists of plain characters (tested). `-Q` names are only compared, never
@@ -64,15 +69,11 @@ accepted and why, and what is still to do.
   `PATH` would be run and rated instead. Whoever can change the user's `PATH`
   already controls what runs when the user types `ssh`, so localpq adds no
   new exposure; checking the user's actual client is the point.
-- **No timeout for `ssh`.** A broken or fake `ssh` that never exits would make
-  localpq hang (Ctrl-C ends it). The real `ssh -V` / `-Q` answer at once, and
-  the standard library offers no process timeout.
 - **`$HOME` is trusted** to locate `~/.ssh`. A manipulated `HOME` only changes
   which directory is read; nothing is written.
 
 ## To do
 
-- Add a timeout for `ssh` (thread and kill, or a small dependency).
 - The SSH server (`sshd`) is not checked: its post-quantum support and its
   `WarnWeakCrypto` setting.
 - Check what the client configuration actually uses (`ssh -G`), not only

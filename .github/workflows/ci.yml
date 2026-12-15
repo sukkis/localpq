@@ -35,6 +35,11 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+      # Slow tests (about 2 s) that wait for the ssh timeout; ignored in a
+      # plain `cargo test`. Same as `just timeout`.
+      - name: Timeout tests
+        run: cargo test --locked --lib timeout -- --ignored
+
       # The runner image ships the OpenSSH client. This checks that localpq
       # recognises a real ssh's output; it asserts no particular version.
       - name: Smoke test against the real ssh
