@@ -37,7 +37,8 @@ pub fn check_client(program: &OsStr) -> Vec<Finding> {
 
     let kex_methods = query(program, "kex");
     let key_types = query(program, "key");
-    rate_client(&version, &kex_methods, &key_types)
+    // The effective configuration (`ssh -G`) is not queried yet.
+    rate_client(&version, &kex_methods, &key_types, None)
 }
 
 /// The names `<program> -Q <what>` lists, or an empty list if it fails.
@@ -129,7 +130,11 @@ mod tests {
 
         let findings = check(&dir, &script);
 
-        assert_eq!(severities(&findings), vec![Severity::Warn, Severity::Info]);
+        // The fake answers no `-G`, so the configuration is not checked.
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Warn, Severity::Info, Severity::Info]
+        );
         assert_eq!(findings[0].detail, "OpenSSH 9.6p1");
     }
 
@@ -144,7 +149,10 @@ mod tests {
 
         let findings = check(&dir, &script);
 
-        assert_eq!(severities(&findings), vec![Severity::Ok, Severity::Ok]);
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Ok, Severity::Ok, Severity::Info]
+        );
     }
 
     #[test]
@@ -172,7 +180,10 @@ mod tests {
 
         let findings = check(&dir, &script);
 
-        assert_eq!(severities(&findings), vec![Severity::Info, Severity::Info]);
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Info, Severity::Info, Severity::Info]
+        );
         for finding in &findings {
             assert!(
                 finding.message.contains("not checked"),
@@ -194,7 +205,10 @@ mod tests {
 
         let findings = check(&dir, &script);
 
-        assert_eq!(severities(&findings), vec![Severity::Info, Severity::Info]);
+        assert_eq!(
+            severities(&findings),
+            vec![Severity::Info, Severity::Info, Severity::Info]
+        );
     }
 
     /// stdin must be empty (`/dev/null`), so a broken or fake `ssh` cannot
