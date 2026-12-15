@@ -19,6 +19,7 @@
 //! from stdout. Rating lives in `capability`; this module only runs things.
 
 use crate::finding::Finding;
+use crate::platform::CURRENT_OS;
 use crate::ssh::capability::{
     client_not_found, parse_algorithm_list, rate_client, unrecognised_version,
 };
@@ -75,6 +76,7 @@ pub fn check_client(program: &OsStr) -> Vec<Finding> {
         &kex_methods,
         &key_types,
         effective_config.as_ref(),
+        CURRENT_OS,
     )
 }
 
